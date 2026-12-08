@@ -15,6 +15,7 @@ _REQUIRED = (
     "_internal/AutoTest.exe",
     "_internal/VERSION",
     "_internal/config/locators.yaml",
+    "_internal/assets/recharge/recharge_dedicated.bkmap",
     "_internal/apos/libapos_client.dll",
     "_internal/rapidocr_onnxruntime/models/ch_PP-OCRv3_rec_infer.onnx",
     "_internal/uiautomator2/assets/u2.jar",

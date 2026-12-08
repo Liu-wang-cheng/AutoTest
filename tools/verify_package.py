@@ -101,6 +101,7 @@ _REQUIRED_RESOURCES = (
     ("apos/librpc_base.dll", "APOS RPC DLL"),
     ("apos/license.dat", "APOS license"),
     ("gui/assets/app_icon.ico", "程序图标"),
+    ("assets/recharge/recharge_dedicated.bkmap", "回充专用图(随工具携带)"),
     ("VERSION", "版本号(更新脚本读它取证)"),
     # 推理/视觉的关键二进制: 缺了会"能启动、一跑用例就崩"(本轮排查一并钉住)
     ("onnxruntime/capi/onnxruntime.dll", "OCR 推理引擎"),
