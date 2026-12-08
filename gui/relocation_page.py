@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem,
                                QMessageBox, QPlainTextEdit, QPushButton,
                                QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
-from core.apos.map_data import fetch_map_isolated
+from core.apos.map_data import NO_MAP_MESSAGE, fetch_map_isolated
 from core.apos.test_runtime import pick_shared_io
 from core.endurance import _acquire_lock, _release_lock
 from core.relocation import (NAV_RETRIES, NAV_TIMEOUT_S, POINT_COUNT,
@@ -399,6 +399,7 @@ class RelocationPage(QWidget):
         self._points = []
         self._map_data = None
         self._map_ip = ""
+        self._map_mapid = ""      # 当前显示地图的 mapID(变化时清旧点位)
         self._loading_ip = ""
         self._pending_points = False
         self._plan_user = False
@@ -412,11 +413,15 @@ class RelocationPage(QWidget):
                 pass
 
     def showEvent(self, ev):
-        """进入页面就先把当前地图加载出来(完整地图+分区+禁区)。"""
+        """进入页面就刷新当前地图。
+
+        ★ 用户 2026-12-08: 机器人重新建图/换图后, 页面不能一直用旧图。
+          fetch_map_isolated 用 mapID/尺寸 token 判断是否变化 —— 地图没变
+          时直接复用缓存, 不会重复拉整包。
+        ★ 执行重定位测试期间不读图/不检测更新, 避免干扰正在跑的测试。
+        """
         super().showEvent(ev)
-        ip = self._ip()
-        if ip and not self.is_running() and (
-                self._map_data is None or self._map_ip != ip):
+        if self._ip() and not self.is_running():
             QTimer.singleShot(150, self.load_map)
 
     # ── 设备 ──
@@ -542,23 +547,33 @@ class RelocationPage(QWidget):
         self.plan_worker.start()
 
     def plan_map(self):
-        """生成点位: 地图已加载时只生成点位标记, 否则先读地图再生成。"""
+        """生成点位: 先重读地图(带 token 缓存), 再按当前地图生成点位."""
         if self.is_running():
             return
-        if self._map_data is not None and self._map_ip == self._ip():
-            self._generate_points()
-            return
+        # ★ 用户 2026-12-08: 机器人地图可能已变, 不能直接拿页面里的旧图
         self.load_map(with_points=True, user=True)
 
     def _on_map_loaded(self, ev):
+        new_mapid = str(ev.get("mapid") or "")
+        old_mapid = str(getattr(self, "_map_mapid", "") or "")
+        changed = bool(old_mapid and new_mapid and old_mapid != new_mapid)
         self._map_data = ev.get("map")
         self._map_ip = self._loading_ip or self._ip()
+        self._map_mapid = new_mapid or old_mapid
         self._append_log("[地图] 已加载 mapID %s (%sx%s)"
                          % (ev.get("mapid") or "?",
                             (self._map_data or {}).get("width"),
                             (self._map_data or {}).get("height")))
+        if changed:
+            self._points = []
+            self._append_log("[地图] 地图已变化(mapID %s → %s)，旧点位已清空"
+                             % (old_mapid, new_mapid))
         if self._pending_points:
             self._generate_points()
+        elif self._points and not changed:
+            # 地图没变: 保留用户拖好的点位, 只刷新底图
+            self.map_view.set_map(self._map_data, self._points, editable=False)
+            self.status.setText("地图已刷新")
         else:
             self._points = []
             self.map_view.set_map(self._map_data, [], editable=False)
@@ -581,6 +596,13 @@ class RelocationPage(QWidget):
                          % len(self._points))
 
     def _on_plan_failed(self, msg):
+        if str(msg or "").strip() == NO_MAP_MESSAGE:
+            self.status.setText(NO_MAP_MESSAGE)
+            if self._plan_user:
+                QMessageBox.information(
+                    self, NO_MAP_MESSAGE,
+                    "机器人当前没有可用地图，请先建图。")
+            return
         self.status.setText("读取地图失败: %s" % msg)
         if self._plan_user:
             QMessageBox.warning(self, "读取地图失败", msg)
@@ -589,13 +611,17 @@ class RelocationPage(QWidget):
         self.plan_btn.setEnabled(True)
 
     def _on_device_connected(self, ok, ip, err=""):
-        if ok and not self.is_running() and self._map_ip != ip:
+        if not ok or self.is_running():
+            return
+        if self._map_ip and self._map_ip != ip:
             # ★ 换了设备: 旧设备的点位/地图立即作废, 避免地图还没读完
             #   (或读失败)时点「开始」把旧坐标发给新机器人。
             self._points = []
             self._map_data = None
+            self._map_mapid = ""
             self.map_view.set_map(None, [])
-            self.load_map()
+        # ★ 同一台设备重连后地图也可能已变(重新建图): 一律刷新
+        self.load_map()
 
     def _on_count_changed(self, _value):
         """改点位数后重新生成(仅在已经生成过点位时)。"""

@@ -9,8 +9,8 @@ import os
 import re
 
 import yaml
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from core.logger import get_logger
 from gui.style import _safe_relpath
@@ -255,3 +255,143 @@ class CaseFileMixin:
     def _group_of(path):
         """用例文件所属 APP 组 = 所在目录名(未分组文件返回所在目录名本身)。"""
         return os.path.basename(os.path.dirname(os.path.abspath(str(path))))
+
+    # ── 用例列表批量勾选 / 排序(用户 2026-12-08) ──────────────────────
+    def _scoped_case_paths(self, group):
+        """批量勾选作用范围内的用例; group=None 表示全部。"""
+        return [p for p in (self._all_case_paths or [])
+                if not group or self._group_of(p) == group]
+
+    def _update_all_btn(self):
+        """全选/反选同按钮: 全选完显示「反选」, 否则显示「全选」。"""
+        btn = getattr(self, "all_btn", None)
+        if btn is None:
+            return
+        group = self._target_group_for_bulk_check()
+        scoped = self._scoped_case_paths(group)
+        all_on = bool(scoped) and all(p in self._checked for p in scoped)
+        btn.setText("反选" if all_on else "全选")
+
+    def on_select_all_cases(self):
+        """「全选」: **优先只勾选当前所选 APP 组**(用户要求), 并说明范围"""
+        group = self._target_group_for_bulk_check()
+        n = self._set_cases_checked(Qt.Checked, scope_group=group)
+        if group:
+            self._set_status(f"已全选「{group}」的 {n} 条用例", self.status_label)
+        else:
+            self._set_status(f"已全选全部 {n} 条用例(未选中具体组)", self.status_label)
+        self._update_all_btn()
+
+    def on_clear_cases(self):
+        """「清空」: 与「全选」**同一范围语义** —— 优先只作用于当前所选 APP 组。"""
+        group = self._target_group_for_bulk_check()
+        n = self._set_cases_checked(Qt.Unchecked, scope_group=group)
+        if group:
+            self._set_status(f"已清空「{group}」的 {n} 条勾选", self.status_label)
+        else:
+            self._set_status(f"已清空全部 {n} 条勾选(未选中具体组)", self.status_label)
+        self._update_all_btn()
+
+    def on_toggle_all_cases(self):
+        """全选/反选合一个按钮: 未全选 → 全选; 已全选 → 反选。"""
+        group = self._target_group_for_bulk_check()
+        scoped = self._scoped_case_paths(group)
+        all_on = bool(scoped) and all(p in self._checked for p in scoped)
+        if not all_on:
+            self.on_select_all_cases()
+            return
+        # 反选: 当前全选 → 全部取消(范围内)
+        for p in scoped:
+            if p in self._checked:
+                self._checked.discard(p)
+            else:
+                self._checked.add(p)
+        self._fill_case_list()
+        self._set_status(f"已反选「{group}」的用例" if group
+                         else "已反选全部用例", self.status_label)
+        self._update_all_btn()
+
+    # ── 用例组手动排序(组头 ↑↓, 2026-12-08) ────────────────────────────
+    def _load_group_order(self):
+        """读回上次手动调整的用例组顺序(不存在返回空列表)."""
+        try:
+            v = QSettings("vacuum_test", "case_studio").value(
+                "ui/group_order")
+            return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
+        except Exception:
+            return []
+
+    def _move_group(self, group, delta):
+        """组头 ↑↓: 调整用例组顺序并持久化(运行中禁止)."""
+        if self.worker or not group:
+            return
+        existing = list(self._list_group_dirs())
+        order = [g for g in (getattr(self, "_group_order", None) or [])
+                 if g in existing]
+        for g in existing:
+            if g not in order:
+                order.append(g)
+        if group not in order:
+            return
+        i = order.index(group)
+        j = i + delta
+        if not (0 <= j < len(order)):
+            return
+        order[i], order[j] = order[j], order[i]
+        self._group_order = order
+        try:
+            QSettings("vacuum_test", "case_studio").setValue(
+                "ui/group_order", order)
+        except Exception as e:
+            log.warning(f"[用例组] 保存组顺序失败: {e}")
+        self._fill_case_list()
+        self._set_status(f"已移动用例组: {group}")
+
+    def on_sort_cases(self):
+        """「排序」: 弹窗手动排序当前所选用例组, 确定后写回 case_order。
+
+        ★ 只作用于用例列表(不改用例步骤); 拖拽排序仍然保留(列表内拖动)。
+        """
+        if self.worker:
+            return
+        group = self._target_group_for_bulk_check()
+        if not group:
+            self._set_status("请先选择一个用例组再排序")
+            return
+        seen = set()
+        paths = []
+        visible = [self.case_list.item(i).data(Qt.UserRole)
+                   for i in range(self.case_list.count())]
+        for p in visible + list(self._all_case_paths or []):
+            if p and p not in seen:
+                seen.add(p)
+                paths.append(p)
+        group_paths = [p for p in paths if self._group_of(p) == group]
+        if len(group_paths) < 2:
+            self._set_status(f"「{group}」用例不足 2 条, 无需排序")
+            return
+        items = [(p, os.path.splitext(os.path.basename(p))[0])
+                 for p in group_paths]
+        from gui.dialogs import CaseOrderDialog
+        dlg = CaseOrderDialog(items, parent=self,
+                              title=f"用例排序 · {group}")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        new_order = [p for p in dlg.ordered_keys() if p]
+        if not new_order:
+            return
+        # 把该组的新顺序合并回全局顺序(其它组位置不动)
+        merged = []
+        inserted = False
+        for p in paths:
+            if self._group_of(p) == group:
+                if not inserted:
+                    merged.extend(new_order)
+                    inserted = True
+                continue
+            merged.append(p)
+        if not inserted:
+            merged.extend(new_order)
+        self._fill_case_list(order_paths=merged)
+        self._persist_case_order(merged)
+        self._update_all_btn()

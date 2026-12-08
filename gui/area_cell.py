@@ -9,7 +9,8 @@ import time
 from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from core.apos.map_data import fetch_map_isolated, invalidate_shared_map
+from core.apos.map_data import (NO_MAP_MESSAGE, NoMapError,
+                                fetch_map_isolated, invalidate_shared_map)
 from core.loop_clean import parse_area_ids, parse_point, parse_zones
 
 ZONE_TIP = "划区清扫：点「选择清扫区域」在机器人地图上拖出矩形区域"
@@ -66,6 +67,17 @@ class AreaCell(QWidget):
         lay.addWidget(self.pick_btn)
 
 
+def map_error_text(msg):
+    """地图失败提示文案: 区分"设备无地图"和真正的读取失败."""
+    if str(msg or "").strip() == NO_MAP_MESSAGE:
+        return (NO_MAP_MESSAGE,
+                "机器人当前没有可用地图，请先建图后再选择区域。")
+    return ("读取地图失败",
+            "无法读取机器人地图：%s。地图优先走 APOS 读取，失败时会"
+            "回退 SSH(22 端口)；两条通道都读不到时请确认 APOS 连接正常、"
+            "机器人 22 端口可连，或重启机器人后再试。" % msg)
+
+
 class MapFetchThread(QThread):
     """后台读取机器人地图(连接后预取, 点击选择区域时直接命中缓存)。
 
@@ -75,7 +87,7 @@ class MapFetchThread(QThread):
       直接复用它读(不再停流/另开会话), 最近一次结果在 TTL 内复用。
     """
 
-    done = Signal(str, object)      # ip, 地图数据(失败为 None)
+    done = Signal(str, object, str)  # ip, 地图数据(失败为 None), 失败类型
 
     def __init__(self, ip, parent=None, stream=None, peer=None):
         super().__init__(parent)
@@ -87,9 +99,11 @@ class MapFetchThread(QThread):
         try:
             data = fetch_map_isolated(self.ip, peer=self.peer,
                                       stream=self.stream)
-            self.done.emit(self.ip, data)
+            self.done.emit(self.ip, data, "")
+        except NoMapError:
+            self.done.emit(self.ip, None, "no_map")
         except Exception:
-            self.done.emit(self.ip, None)
+            self.done.emit(self.ip, None, "error")
 
 
 class MapCacheMixin:
@@ -160,7 +174,7 @@ class MapCacheMixin:
         self._map_thread = worker
         worker.start()
 
-    def _on_map_fetched(self, ip, data):
+    def _on_map_fetched(self, ip, data, error_kind=""):
         if data:
             self._map_cache[ip] = (time.time(), data)
         if getattr(self, "_map_pending_ip", "") == ip:
@@ -170,7 +184,8 @@ class MapCacheMixin:
             if data:
                 cb(data)
             elif err:
-                err("无法读取机器人地图")
+                err(NO_MAP_MESSAGE if error_kind == "no_map"
+                    else "无法读取机器人地图")
         if getattr(self, "_map_pending_ip", ""):
             # 当前读取线程还没真正退出, 下一轮事件循环再补读挂起的设备
             QTimer.singleShot(0, self._start_pending_map)

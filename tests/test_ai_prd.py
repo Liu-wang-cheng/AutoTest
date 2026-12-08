@@ -113,6 +113,8 @@ def test_is_1m_model_marker():
     assert ai_prd.is_1m_model("gemini-2.5-pro-1m") is True
     assert ai_prd.is_1m_model("some_1m_model") is True
     assert ai_prd.is_1m_model("xxx 1M") is True
+    assert ai_prd.is_1m_model("deepseek-v4-flash[1m]") is True
+    assert ai_prd.is_1m_model("model(1m)") is True
     assert ai_prd.is_1m_model("gpt-4o") is False
     assert ai_prd.is_1m_model("31m-model") is False
     assert ai_prd.is_1m_model("1million") is False

@@ -515,12 +515,12 @@ def test_recharge_page_layout(qapp):
     p = RechargePage()
     try:
         assert p.table.rowCount() == 30      # 10 点位 × 左/前/右
-        assert p.table.columnCount() == 10
+        assert p.table.columnCount() == 9
         assert p.open_report_btn.text() == "打开报告"
         assert not hasattr(p, "demo_chk")    # 正式工具不再有演示数据开关
         assert p.timeout_spin.value() == 180   # 用户允许的回充时限默认 180s
         from gui.recharge_page import TIMEOUT_REASON
-        p._set_row(0, False, 180.0, "—", 0, TIMEOUT_REASON)
+        p._set_row(0, False, 180.0, 0, TIMEOUT_REASON)
         assert p.table.item(0, 4).text() == "回充超时"
         p.map_view.resize(640, 380)
         p.map_view.set_status(90, 1.0, "前", True)
@@ -1201,7 +1201,7 @@ def test_endurance_page_combos_are_dropdowns(qapp):
         assert page.table.rowCount() == 8
         assert not any(page._row_checked(r) for r in range(8))
         assert page._collect_combos() == []
-        page._check_all()          # 先全选, 再验证挡位可下拉
+        page._toggle_select()      # 全部启用, 再验证挡位可下拉
         assert len(page._collect_combos()) == 8
         fan = page.table.cellWidget(0, 3)
         assert not fan.isEditable()
@@ -1213,18 +1213,16 @@ def test_endurance_page_combos_are_dropdowns(qapp):
         assert not water.isEditable()
         water.setCurrentIndex(water.findData(4))
         assert page._collect_combos()[4][2] == 4
-        # 一个按钮：主按钮一键选中，菜单反选
-        page._invert_checks()
+        # 一个按钮：全部启用 / 全部取消
+        page._toggle_select()          # 当前全启用 -> 全部取消
         assert not page._row_checked(0)
-        page._check_all()
+        assert page.all_btn.text() == "全部启用"
+        page.all_btn.click()           # -> 全部启用
         assert page._row_checked(0)
-        # 同一个按钮：第一次全选，第二次反选
-        page.all_btn.click()
-        assert page._row_checked(0)
-        assert page.all_btn.text() == "反选"
-        page.all_btn.click()
+        assert page.all_btn.text() == "全部取消"
+        page.all_btn.click()           # -> 全部取消
         assert not page._row_checked(0)
-        assert page.all_btn.text() == "全选"
+        assert page.all_btn.text() == "全部启用"
     finally:
         page.shutdown()
 
@@ -1311,7 +1309,7 @@ def test_main_window_toolbar_wraps_and_nav_status_fits(qapp, monkeypatch, tmp_pa
 
 
 def test_fault_project_checklist_and_report(page, tmp_path, monkeypatch):
-    """对照 HS4 项目清单(灯显/语音/故障码)并导出 Excel 报告(用户 2026-11-12)。"""
+    """对照 HS4 项目清单(灯显/语音/故障码)并自动生成 Excel 报告(用户 2026-11-12)。"""
     import openpyxl
     from gui import device_page as dp
     xls = tmp_path / "HS4_LED_Voice_Config.xlsx"
@@ -1375,13 +1373,29 @@ def test_fault_project_checklist_and_report(page, tmp_path, monkeypatch):
     assert row["code_status"] == "通过"
     assert page.fault_report_btn.isEnabled()
 
-    out = tmp_path / "report.xlsx"
-    monkeypatch.setattr(dp.QFileDialog, "getSaveFileName",
-                        staticmethod(lambda *a, **k: (str(out), "")))
-    page._export_fault_report()
+    # 报告每轮自动生成: 直接保存后内容正确(不再手动导出)
+    out = tmp_path / "auto_report.xlsx"
+    monkeypatch.setattr(page, "_batch_report_path", lambda: str(out))
+    page._save_batch_report()
     assert out.exists()
     wb2 = openpyxl.load_workbook(out, data_only=True)
     assert wb2["明细"]["E2"].value == "error_fan_stuck\n风机卡住"
+
+    # 按钮改为打开测试报告目录
+    from core.driver import REPORT_SUBDIRS
+
+    class FakeDesktop:
+        calls = []
+
+        @staticmethod
+        def openUrl(url):
+            FakeDesktop.calls.append(url)
+
+    monkeypatch.setattr(dp, "QDesktopServices", FakeDesktop)
+    page._open_fault_report_dir()
+    assert FakeDesktop.calls
+    assert FakeDesktop.calls[0].toLocalFile().endswith(
+        REPORT_SUBDIRS["fault"])
 
     # 批量测试按关键字过滤
     page.fault_pick_combo.setEditText("风机")
@@ -1611,8 +1625,8 @@ def test_library_ai_audit_applies_valid_corrections(qapp, tmp_path,
     assert "修正 1 条" in page.library_status.text()
 
 
-def test_ai_config_fetch_models_marks_1m(qapp, tmp_path, monkeypatch):
-    """从 /models 获取模型, 带 1m 的模型标 1M 并保存标记(用户 2026-11-12)。"""
+def test_ai_config_fetch_models_auto_detects_1m(qapp, tmp_path, monkeypatch):
+    """从 /models 获取模型; 带 1m 的自动按 1M 上下文, 无需手动勾选."""
     from core.apos import ai_prd
     from gui.ai_config_page import AiConfigPage
     monkeypatch.setattr(ai_prd, "fetch_models", lambda *a: [
@@ -1630,17 +1644,14 @@ def test_ai_config_fetch_models_marks_1m(qapp, tmp_path, monkeypatch):
     idx = page.model_combo.findData("gemini-2.5-pro-1m")
     page.model_combo.setCurrentIndex(idx)
     page._model_selected()
-    assert page.one_m_check.isChecked()
     assert "1M" in page.model_hint.text()
     page.save()
     assert st.value("ai/prd_model") == "gemini-2.5-pro-1m"
-    assert st.value("ai/prd_model_1m", type=bool) is True
-    # 非 1M 模型不自动勾选
+    assert st.value("ai/prd_model_1m") is None   # 不再写手动开关
+    # 非 1M 模型: 提示按 9 万字符上限
     page.model_combo.setCurrentIndex(page.model_combo.findData("gpt-4o"))
     page._model_selected()
-    page.one_m_check.setChecked(False)
-    page.save()
-    assert st.value("ai/prd_model_1m", type=bool) is False
+    assert "9 万" in page.model_hint.text()
 
 
 def test_device_ai_config_uses_default_url(page):
@@ -1648,6 +1659,15 @@ def test_device_ai_config_uses_default_url(page):
     assert cfg["base_url"] == "http://192.168.160.145:8081"
     # Claude Code 解析方式已取消(用户 2026-11-17), 配置里不再有该开关
     assert "use_claude_code" not in cfg
+
+
+def test_device_ai_config_max_chars_by_model_name(page):
+    """上下文上限按模型名自动识别(用户 2026-12-08), 不再读手动开关."""
+    from core.apos import ai_prd
+    page.settings.setValue("ai/prd_model", "gemini-2.5-pro-1m")
+    assert page._ai_config()["max_chars"] == ai_prd.MAX_PRD_CHARS_1M
+    page.settings.setValue("ai/prd_model", "gpt-4o")
+    assert page._ai_config()["max_chars"] == ai_prd.MAX_PRD_CHARS
     # 事件页的「AI 设置…」跳到 AI 配置页(通过主窗口 _show_page)
     calls = []
     page.window()._show_page = lambda name: calls.append(name)
@@ -3592,10 +3612,12 @@ def test_loop_clean_page_combos_and_thresholds(qapp):
     from gui.loop_clean_page import LoopCleanPage
     p = LoopCleanPage()
     assert p.table.rowCount() == 2        # 默认只放仅扫1档 + 扫拖1档
-    item0 = p.table.item(0, 0)   # 原生 item 勾选(同自动化用例列表)
-    assert item0 is not None
-    assert item0.flags() & Qt.ItemIsUserCheckable
-    assert not p._row_checked(0)   # 默认不选中
+    from gui.widgets import EnableButton
+    host0 = p.table.cellWidget(0, 0)   # 启用列改为绿/灰状态按钮
+    assert host0 is not None
+    btn0 = host0.findChild(EnableButton)
+    assert btn0 is not None and not btn0.isChecked()
+    assert not p._row_checked(0)   # 默认不启用
     fan = p.table.cellWidget(0, 3)
     water = p.table.cellWidget(0, 4)
     assert fan.count() == 6 and fan.itemData(5) == 5

@@ -5,8 +5,8 @@
 
 # 只导入本模块用到的名字(结构整理 2026-10-15)
 import os
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from core.driver import BASE_DIR
 from core.logger import get_logger
 
@@ -61,6 +61,67 @@ def lamp_icon(state):
     key = ("icon", state)
     if key not in _LAMP_PIX:
         _LAMP_PIX[key] = QIcon(lamp_pixmap(state))
+    return _LAMP_PIX[key]
+
+
+#: 用例列表行首「启用/不启用」状态块宽(图标位宽度, 点击命中区也按它算)
+CASE_CHIP_W = 58
+
+
+_STATE_DOT = {}
+
+
+def state_dot_icon(on):
+    """绿/灰圆点图标: 给勾选类菜单项做可见的状态提示(Win11 勾不可见)."""
+    key = ("dot", bool(on))
+    if key not in _STATE_DOT:
+        pm = QPixmap(10, 10)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#16a34a" if on else "#cbd5e1"))
+        p.drawEllipse(0, 0, 9, 9)
+        p.end()
+        _STATE_DOT[key] = QIcon(pm)
+    return _STATE_DOT[key]
+
+
+def case_row_icon(checked, state):
+    """用例列表行首图标: [启用/不启用] 状态块 + 状态灯。
+
+    ★ 为什么(用户 2026-12-08): Win11 的 windows11 样式把原生勾选标记画成
+      白色/透明, 用例列表的勾选几乎看不见; 行内又不能用 setItemWidget(会断
+      拖拽/选中, 见 CaseListWidget 注释), 所以把启用状态画进 item 的 icon 位:
+      文字仍是原生布局, 点击行首区域由 CaseListWidget 处理, checkState 照旧。
+    """
+    key = ("row", bool(checked), state)
+    if key not in _LAMP_PIX:
+        w = CASE_CHIP_W + _LAMP_SIZE + 8
+        pm = QPixmap(w, _LAMP_SIZE + 6)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        h = _LAMP_SIZE + 6
+        if checked:
+            bg, fg, border, text = (QColor("#f0fdf4"), QColor("#16a34a"),
+                                    QColor("#bbf7d0"), "启用")
+        else:
+            bg, fg, border, text = (QColor("#f8fafc"), QColor("#94a3b8"),
+                                    QColor("#e2e8f0"), "不启用")
+        p.setPen(QPen(border))
+        p.setBrush(bg)
+        p.drawRoundedRect(0, 1, CASE_CHIP_W - 1, h - 2, 4, 4)
+        f = p.font()
+        f.setPixelSize(10)
+        p.setFont(f)
+        p.setPen(fg)
+        p.drawText(QRect(0, 1, CASE_CHIP_W - 1, h - 2),
+                   Qt.AlignCenter, text)
+        p.drawPixmap(CASE_CHIP_W + 3, (h - _LAMP_SIZE) // 2,
+                     lamp_pixmap(state))
+        p.end()
+        _LAMP_PIX[key] = QIcon(pm)
     return _LAMP_PIX[key]
 
 
@@ -189,6 +250,8 @@ QToolButton#chipBtn:hover { border-color: #2563eb; color: #2563eb; background: #
 /* 用例列表:行控件必须透明 —— 全局 QWidget 背景规则若盖到行内控件,
    选中高亮层与控件自绘背景交替重绘,复选框会闪(2026-09-21 实测) */
 QListWidget#caseList { background: #ffffff; border: 1px solid #e4e8ee; border-radius: 8px; outline: none; }
+/* 用例行首的启用状态已画在 icon 位, 原生勾选标记不再显示(避免重复/Win11 不可见) */
+QListWidget#caseList::indicator { width: 0px; height: 0px; }
 QListWidget#caseList::item { background: transparent; border-radius: 4px; margin: 1px 2px; outline: none; }
 QListWidget#caseList::item:focus { outline: none; }   /* 去掉键盘焦点虚线框(用户要求) */
 QListWidget#caseList::item:hover { background: #f0f4fa; }

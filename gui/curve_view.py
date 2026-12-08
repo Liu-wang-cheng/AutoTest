@@ -13,13 +13,13 @@ from collections import deque
 
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout,
                                 QLabel, QListWidget, QListWidgetItem, QMenu,
                                 QPushButton, QScrollArea, QSizePolicy,
                                 QVBoxLayout, QWidget)
 
 from core.apos import catalog
-from gui.widgets import FlowLayout
+from gui.widgets import EnableButton, FlowLayout
 
 # ★ 关闭抗锯齿：实测 3600 点 × 多曲线的图，抗锯齿开启时一帧 ~76ms，
 #   关闭后 ~5ms，切页/拖动才不会卡（曲线略粗糙但可接受）。
@@ -650,7 +650,7 @@ class CurveView(QWidget):
         bar.addWidget(self.meta)
         bar.addStretch(1)
         # ★ 跟随/自适应按"曲线页(组)"独立: 风机、电池各自记住状态(用户 2026-11-11)
-        self.follow_box = QCheckBox("跟随实时")
+        self.follow_box = EnableButton("跟随实时")
         self.follow_box.setToolTip("只影响当前这一组曲线图; 各页状态互不影响")
         self.follow_box.setChecked(True)
         self.follow_box.toggled.connect(self.set_follow)

@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 from collections import deque
+from decimal import Decimal, ROUND_CEILING
 import os
 import threading
 import time
@@ -23,12 +24,13 @@ from datetime import datetime
 
 from core.apos.map_data import (active_map_id, invalidate_shared_map,
                                 maps_info, maps_info_path, read_active_map)
-from core.apos.faults import event_name, fault_event_from_log_line
+from core.apos.faults import event_name, fault_events_in_lines
 from core.area_clean_nav import navigate_area_clean, parse_nav_pose
 from core.apos.service import ParamService
 from core.apos.status import (SUCCESS_STATUSES, is_success,
                               status_label)
-from core.apos.test_runtime import close_test_io, keepalive, open_test_io
+from core.apos.test_runtime import (close_test_io, keepalive, open_test_io,
+                                    set_sweep_only)
 from core.charge_guard import (battery_pct, is_low_battery_recharge,
                                wait_charge_to, wait_ready_before_test)
 from core.driver import BASE_DIR, REPORT_SUBDIRS, unique_path
@@ -66,12 +68,35 @@ COLLI_PATHS = (
     ("右前", "/KeyColliFrontRight/WorkState"),
 )
 
-#: 点位距离统一加 0.2m: 避免目标落进充电桩本体(桩宽 20+cm)
-CHARGER_OFFSET_M = 0.20
-#: 0°/180° 贴墙点再向房间内侧移动 0.2m
-WALL_INWARD_M = 0.20
+#: 所有点位统一前伸 10cm(用户 2026-12-07); 0°/180° 也一样
+WALL_POINT_MARGIN_M = 0.10
+#: 1m/2m 点位额外前伸 10cm: 补偿划区清扫到达判定偏差(用户 2026-12-07)
+LONG_DIST_MARGIN_M = 0.10
 #: 除「等待到达区域」外的操作步骤间隔(s): 避免指令下发过快
 STEP_GAP_S = 3.0
+#: 回充指令下发重试: 上传流重建期间 start_find_charger 会返回 False,
+#: 不能一次失败就把本点判失败(用户 2026-12-07 要求)
+RECHARGE_SEND_RETRIES = 3
+#: 回充指令重试间隔(s): 覆盖 APOS 会话释放/上传流重建窗口
+RECHARGE_SEND_RETRY_GAP_S = 10.0
+#: 到达点位后的遥控转向.
+#: 2026-12-08 诊断结论:
+#:   · APOS 的 `/Carrier/CarrierSpeed` 会被改成一段段 500ms 的
+#:     `/event/task_manager change_speed`, 所以原“按误差算时长”永远转不够;
+#:   · 直接 post change_speed(duration=2000, speed_w=600) 实测转 66.2°
+#:     (理论 68.8°), 底盘按整段时长执行, 角速度约 0.57 rad/s;
+#:   · GetSlamPose 的 Phi 在纯原地旋转时不实时刷新(约 20° 一跳), 不能做
+#:     高频闭环, 因此按“角度→时长”开环分块旋转, 位姿刷新时再校正。
+REMOTE_TURN_W_MRAD_S = 600
+#: 实测 600mrad/s 的等效角速度(rad/s): 66.2°/2s ≈ 0.578, 取 0.57
+REMOTE_TURN_RATE_RAD_S = 0.57
+#: 单块最大转角(90°), 超过则分块, 避免一次长命令误差累积
+REMOTE_TURN_MAX_CHUNK_RAD = math.radians(90.0)
+REMOTE_TURN_MIN_MS = 200
+REMOTE_TURN_SETTLE_S = 1.0
+REMOTE_TURN_MAX_CHUNKS = 5
+REMOTE_TURN_TOL_RAD = math.radians(8.0)
+REMOTE_TURN_TIMEOUT_S = 30.0
 #: 回充失败事件(7809 调试流): 命中即判本点回充失败
 RECHARGE_FAIL_EVENTS = (
     "infrared_guidance_back_charger_fail",
@@ -196,15 +221,138 @@ def _ssh_ok(ip, cmd, timeout=20):
         return False
 
 
-def _delete_current_map(st, log):
+#: 测试前地图的独立备份目录(在 store 之外, 删 store 地图不会碰它)
+ORIGINAL_MAP_DIR = "/userdata/autotest/original_map"
+
+
+def backup_original_map(ip, mapid, log):
+    """测试前把当前活动地图备份到独立目录, 返回备份路径(失败返回 "").
+
+    测试会在每个点位回充前删当前/store 地图, 收尾必须能加载回
+    测试前那张图(用户 2026-12-08)。
+    """
+    mapid = str(mapid or "").strip()
+    if not ip or not mapid or mapid == "0":
+        return ""
+    dst = "%s/%s.bkmap" % (ORIGINAL_MAP_DIR, mapid)
+    srcs = (
+        "/userdata/store/maps/%s/map/%s.bkmap" % (mapid, mapid),
+        "/userdata/store/maps/%s.bkmap" % mapid,
+        "/userdata/autotest/maps_backup/%s.bkmap" % mapid,
+        "/userdata/autotest/maps_backup/%s/map/%s.bkmap" % (mapid, mapid),
+    )
+    for src in srcs:
+        cmd = ("mkdir -p %s && cp -f %s %s.tmp && "
+               "tar -tzf %s.tmp 2>/dev/null | grep -q 'map.segmentmap' && "
+               "mv %s.tmp %s"
+               % (ORIGINAL_MAP_DIR, src, dst, dst, dst, dst))
+        if _ssh_ok(ip, cmd):
+            log("[准备] 已备份测试前地图: mapID=%s → %s" % (mapid, dst))
+            return dst
+    log("[准备] 测试前地图备份失败(源不可用): mapID=%s" % mapid)
+    return ""
+
+
+def restore_original_map(st, ip, mapid, bak_path, log):
+    """收尾: 重新加载测试前备份的地图, 返回是否成功。"""
+    mapid = str(mapid or "").strip()
+    if not mapid:
+        return False
+    if not bak_path:
+        bak_path = "%s/%s.bkmap" % (ORIGINAL_MAP_DIR, mapid)
+    if not _ssh_ok(ip, "test -s %s" % bak_path):
+        log("[收尾] 测试前地图备份不存在: %s" % bak_path)
+        return False
+    # 原图还完整在机器人上就不用重新上传
+    cur = str(active_map_id(st) or "")
+    if cur == mapid and _ssh_ok(
+            ip, "test -e /userdata/store/maps/%s/map/%s.bkmap || "
+                "test -e /userdata/store/maps/%s.bkmap"
+                % (mapid, mapid, mapid)):
+        log("[收尾] 原地图仍在机器人上: mapID=%s" % mapid)
+        return True
+    for attempt in (1, 2):
+        try:
+            st.post_event("/event/map_manager", "upload_bkmap",
+                          {"bkmap_path": bak_path})
+        except Exception as e:
+            log("[收尾] 恢复原地图上传失败: %s" % e)
+            if attempt == 2:
+                return False
+        end = time.time() + 20
+        while time.time() < end:
+            mid = str(active_map_id(st) or "")
+            if mid and mid != "0":
+                invalidate_shared_map()
+                _wait_idle(st, 10.0, None)
+                log("[收尾] 已加载回测试前地图: mapID=%s" % mid)
+                return True
+            _sleep(0.5, None)
+        if attempt == 1:
+            # 测试后 APOS 会话可能失联(已知问题): 重建一次再试
+            log("[收尾] 原地图未生效, 重建上传流后重试…")
+            try:
+                st.restart()
+                st.wait_ready(5.0)
+            except Exception as e:
+                log("[收尾] 重建上传流失败: %s" % e)
+    log("[收尾] 恢复原地图超时: mapID=%s" % mapid)
+    return False
+
+
+def delete_stored_map(ip, mapid, log):
+    """删除 store 里的当前地图(先备份到 /userdata/autotest/maps_backup).
+
+    多地图管理器在回充时会从 store 自动选回旧图; 仅 /MapData/DeleteMap
+    只卸载当前图, 不够。先尝试删文件, 失败只记日志。
+    """
+    mapid = str(mapid or "").strip()
+    if not ip or not mapid or mapid == "0":
+        return False
+    client = _ssh_get(ip)
+    if client is None:
+        log("[地图] SSH 不可用, 跳过删除 store 地图")
+        return False
+    bak = "/userdata/autotest/maps_backup"
+    cmd = ("mkdir -p %s; "
+           "cp -f /userdata/store/maps/%s.bkmap %s/ 2>/dev/null; "
+           "cp -a /userdata/store/maps/%s %s/ 2>/dev/null; "
+           "rm -rf /userdata/store/maps/%s /userdata/store/maps/%s.bkmap; "
+           "echo DELETED"
+           % (bak, mapid, bak, mapid, bak, mapid, mapid))
+    try:
+        _i, out, _e = client.exec_command(cmd, timeout=20)
+        text = out.read().decode("utf-8", "replace")
+    except Exception as e:
+        log("[地图] 删除 store 地图异常: %s" % e)
+        return False
+    if "DELETED" in text:
+        log("[地图] 已删除 store 地图 %s(备份 %s)" % (mapid, bak))
+        return True
+    log("[地图] 删除 store 地图未确认: %s" % mapid)
+    return False
+
+
+def _delete_current_map(st, log, ip=""):
     """删除当前地图并等它生效。
 
     固件有时把 mapID 置为 "" / "0"(空图), 两者都算删除成功; 不能用
     relocation 里只认空串的版本, 否则回充测试会一直以为删除失败。
+
+    ip 非空时同时删除 store 里的该地图(先备份): 只发 `/MapData/DeleteMap`
+    只卸载当前图, 多地图管理器回充后会从 store 自动选回旧图
+    (2026-12-07 实测)。
     """
     before = str(active_map_id(st) or "")
     try:
-        st.post_event("/event/map_manager", "delete_map", {})
+        # 用 AP 上位机同款事件: /MapData/DeleteMap + {"JsonParam":"{}"}
+        # (2026-12-07 7809 抓包确认)。旧的 /event/map_manager delete_map
+        # 只卸载当前图, store 里剩下的图会被多地图管理器自动选回来。
+        send = getattr(st, "send_binpack_event", None)
+        if callable(send):
+            send("/MapData/DeleteMap", {"JsonParam": "{}"})
+        else:
+            st.post_event("/event/map_manager", "delete_map", {})
     except Exception as e:
         log("[地图] 删除当前地图失败: %s" % e)
         return False
@@ -213,6 +361,8 @@ def _delete_current_map(st, log):
         mid = str(active_map_id(st) or "")
         if mid in ("", "0") or (before and mid != before):
             log("[地图] 已删除当前地图")
+            if ip and before:
+                delete_stored_map(ip, before, log)
             return True
     log("[地图] 删除当前地图失败: mapID=%s" % (active_map_id(st) or "?"))
     return False
@@ -425,16 +575,41 @@ def evict_oldest_map(st, log, protect=()):
 def upload_dedicated_map(st, svc, log, stopped=None):
     """从备份 upload_bkmap 恢复专用图, 返回新活动地图 ID(失败返回 "").
 
-    先删当前图再上传: 既保证当前槽位可用, 也避免回充过程中生成的新图
-    和专用图混在一起。上传失败时删最早的地图腾槽位后重试一次。
+    ★ 每点停任务后 APOS 会话可能整体失联(读地图列表/活动地图全空, 下发
+      全 False), 看门狗要过一会儿才恢复; 实测 10.21 连续 3 点因此误判
+      "专用图恢复失败"。这里失败后重建一次上传流再试, 最多 3 轮。
     """
+    for round_i in (1, 2, 3):
+        mid = _upload_dedicated_map_once(st, svc, log, stopped)
+        if mid:
+            return mid
+        if stopped is not None and stopped.is_set():
+            return ""
+        if round_i >= 3:
+            break
+        log("[地图] 专用图恢复失败, 重建上传流后重试(%d/3)…" % (round_i + 1))
+        try:
+            st.restart()
+            st.wait_ready(5.0)
+        except Exception as e:
+            log("[地图] 重建上传流失败: %s" % e)
+        if not _sleep(3, stopped):
+            return ""
+    log("[地图] 从备份恢复专用图失败: %s" % DEDICATED_BKMP)
+    return ""
+
+
+def _upload_dedicated_map_once(st, svc, log, stopped=None):
+    """单轮恢复: 删当前图→上传→等新活动图; 槽位满删最早图重试一次."""
     flag = _stop_flag(stopped)
     log("[地图] 准备从备份恢复专用图…")
     _stop_clean_idle(st, svc, 20.0, flag)
     cur = str(active_map_id(st) or "")
+    deleted = False
     if cur:
         log("[地图] 删除当前地图 %s 后加载专用图" % cur)
-        if not _delete_current_map(st, log):
+        deleted = _delete_current_map(st, log)
+        if not deleted:
             log("[地图] 删除当前地图未确认, 继续尝试上传专用图")
     for attempt in (1, 2):
         try:
@@ -451,7 +626,9 @@ def upload_dedicated_map(st, svc, log, stopped=None):
             # ★ "0"/"" 是固件删除后的空图(见 _delete_current_map), 不能当
             #   上传成功; 也不能认可删除前的旧 mapID, 否则专用图没加载就
             #   当作恢复完成, 后续按错误地图算点位(2026-12-04 审查)。
-            if mid and mid != "0" and mid != cur:
+            # 删图确认成功后, 重新加载同一张专用图会得到相同 mapID, 必须认可;
+            # 删图未确认时才要求 ID 变化, 避免把删除前残留的旧图当成成功。
+            if mid and mid != "0" and (mid != cur or deleted):
                 invalidate_shared_map()
                 _wait_idle(st, 10.0, flag)
                 log("[地图] 已从备份恢复专用图, mapID=%s" % mid)
@@ -462,7 +639,6 @@ def upload_dedicated_map(st, svc, log, stopped=None):
             log("[地图] 已腾出地图槽位, 重试上传专用图")
             continue
         break
-    log("[地图] 从备份恢复专用图失败: %s" % DEDICATED_BKMP)
     return ""
 
 
@@ -684,9 +860,13 @@ def build_dedicated_map(st, svc, ip, log, stopped=None, mcu=None):
 
 # ── 几何 ────────────────────────────────────────────────────────
 def point_xy(base, angle_deg, dist_m):
-    """点位世界坐标: angle 90 = 基站正前方, 0/180 = 沿墙左右。"""
+    """点位世界坐标: 0 = 基站左侧, 90 = 基站正前方, 180 = 基站右侧。
+
+    角度相对基站自身朝向(Phi)计算, 与基站靠哪面墙无关:
+    0° = phi + 90°(左), 90° = phi(前), 180° = phi - 90°(右)。
+    """
     x0, y0, phi = float(base["X"]), float(base["Y"]), float(base.get("Phi") or 0)
-    rad = math.radians(float(angle_deg) - 90.0)
+    rad = math.radians(90.0 - float(angle_deg))
     h = phi + rad
     return (x0 + float(dist_m) * math.cos(h),
             y0 + float(dist_m) * math.sin(h))
@@ -800,6 +980,8 @@ def nearest_free_point(map_data, xy, max_m=1.0, radius_cells=2,
 
 #: 点位周围需保证的自由半径(m): 150mm 划区半宽 75mm + 余量
 POINT_CLEAR_M = 0.10
+#: 0/180° 贴墙点只要求离墙至少 1cm, 不按 10cm 净距回退
+WALL_MIN_CLEAR_M = 0.01
 
 
 def pull_back_to_free(map_data, base_xy, target_xy, max_back_m=1.2,
@@ -844,15 +1026,69 @@ def pull_back_to_free(map_data, base_xy, target_xy, max_back_m=1.2,
     return None, float(max_back_m)
 
 
-def target_xy(map_data, base, angle, dist):
-    """按固定专用图计算回充目标点位(2026-12-03 实测方案)。
+def ceil_2(value):
+    """保留 2 位小数, 去掉四舍五入, 按进一法: 有尾数就进位.
 
-    - 距离统一 +0.2m, 避开充电桩本体(桩宽 20+cm);
-    - 0°/180° 贴墙点再向房间内侧移 0.2m;
+    用户 2026-12-08 指定: 0.994→1.00, 0.989→0.99, 1.982→1.99,
+    正好两位的 2.16 保持 2.16(用 Decimal 避免浮点误差多进一位)。
+    距离非负, ROUND_CEILING 即向数值增大的方向进一。
+    """
+    try:
+        return float(Decimal(str(float(value))).quantize(
+            Decimal("0.01"), rounding=ROUND_CEILING))
+    except (TypeError, ValueError):
+        return value
+
+
+def dist_to_base(pose, base):
+    """到达位姿到基站(充电桩)的直线距离(m); pose 支持 (x,y) 或 dict."""
+    try:
+        if isinstance(pose, dict):
+            px = float(pose.get("X"))
+            py = float(pose.get("Y"))
+        else:
+            px = float(pose[0])
+            py = float(pose[1])
+        return math.hypot(px - float(base["X"]), py - float(base["Y"]))
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+def _wall_inside_shift(map_data, raw, sign, step=0.01, max_shift=0.30):
+    """0°/180° 坐标落墙时, 只向内挪到最近自由格; 已在自由区则不动."""
+    if not map_data or not map_data.get("grid"):
+        return raw
+    x0, y0 = float(raw[0]), float(raw[1])
+    try:
+        n = int(max(0.0, float(max_shift)) / float(step)) + 1
+    except Exception:
+        n = 1
+    for i in range(n):
+        x = x0 + sign * i * step
+        try:
+            if _grid_free(map_data.get("grid"), map_data,
+                          x * 1000.0, y0 * 1000.0, radius_cells=1):
+                return (x, y0)
+        except Exception:
+            break
+    return raw
+
+
+def target_xy(map_data, base, angle, dist):
+    """按固定专用图计算回充目标点位。
+
+    - 1m/2m 统一按 +0.10m 下发(补偿到达判定偏差, 用户 2026-12-07);
+    - 0°/180° 不再固定内缩, 只有坐标落墙时才挪到最近自由格;
     - 压墙/越界时沿锚点方向回退到自由区域(不横向吸附)。
     返回 ((x, y)|None, 回退距离m, 内移后的原始点)。
     """
-    raw = point_xy(base, angle, float(dist) + CHARGER_OFFSET_M)
+    d = float(dist)
+    # 0°/180° 沿基站墙方向默认不加前伸(避免贴近 5m 墙端头), 可用
+    # WALL_POINT_MARGIN_M 做 5/10cm 实验; 前向/斜向仍用 15cm 补偿。
+    if d >= 1.0:
+        d += (WALL_POINT_MARGIN_M if angle in (0, 180)
+              else LONG_DIST_MARGIN_M)
+    raw = point_xy(base, angle, d)
     anchor = (float(base["X"]), float(base["Y"]))
     if angle in (0, 180):
         if map_data:
@@ -862,11 +1098,13 @@ def target_xy(map_data, base, angle, dist):
             sign = 1.0 if raw[0] < mid_x else -1.0
         else:
             sign = 1.0
-        raw = (raw[0] + sign * WALL_INWARD_M, raw[1])
-        # 基站本身贴墙/在桩位(栅格常为未知), 回退锚点同步内移
-        anchor = (float(base["X"]) + sign * WALL_INWARD_M,
-                  float(base["Y"]))
-    xy, back_m = pull_back_to_free(map_data, anchor, raw)
+        raw = _wall_inside_shift(map_data, raw, sign)
+        # 锚点用调整后的 x; 基站在桩位栅格可能是未知/障碍
+        anchor = (float(raw[0]), float(base["Y"]))
+    # 0/180 只要求离墙 >=1cm; 其它方向仍按 10cm 净距避免压墙
+    clear_m = (WALL_MIN_CLEAR_M if angle in (0, 180)
+               else POINT_CLEAR_M)
+    xy, back_m = pull_back_to_free(map_data, anchor, raw, clear_m=clear_m)
     return xy, back_m, raw
 
 
@@ -904,6 +1142,186 @@ def _sleep(seconds, stopped):
             return False
         time.sleep(min(0.2, end - time.time()))
     return True
+
+
+def send_find_charger_with_retry(svc, log_fn=None, stopped=None,
+                                 retries=RECHARGE_SEND_RETRIES,
+                                 gap_s=RECHARGE_SEND_RETRY_GAP_S):
+    """下发回充指令; 上传流重建导致失败时等待恢复再重试。
+
+    返回 (是否下发成功, 是否用户停止)。`start_find_charger` 在 APOS
+    上传流重建窗口会返回 False(2026-12-07 点 3 实测), 不能一次失败就
+    把本点判失败; 每次重试间隔 gap_s, 期间可被 stopped 打断。
+    """
+    log = log_fn or (lambda _m: None)
+    total = max(1, int(retries))
+    for attempt in range(1, total + 1):
+        if stopped is not None and stopped.is_set():
+            return False, True
+        try:
+            log("[回充] 下发回充指令 start_find_charger(第 %d/%d 次)"
+                % (attempt, total))
+            sent = bool(svc.start_find_charger())
+        except Exception as e:
+            sent = False
+            log("[回充] 回充指令下发异常: %s" % e)
+        log("[回充] 回充指令返回: %s" % sent)
+        if sent:
+            return True, False
+        if attempt < total:
+            log("[回充] 回充指令未下发, 等待上传流恢复后重试…")
+            if not _sleep(gap_s, stopped):
+                return False, True
+    return False, False
+
+
+def _wrap_rad(angle):
+    """把角度归一化到 (-pi, pi]。"""
+    return (float(angle) + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def orientation_phi(base, target_xy, delta_deg):
+    """点位上的目标朝向(rad)。
+
+    ORIENTS 的定义是「前 = 车尾朝基站(车头背对基站)」；左/右再相对
+    「前」偏 ±90°。所以先取目标点→基站方向, 车头朝远离基站 = +180°。
+    """
+    if not base or not target_xy:
+        return 0.0
+    bearing_to_base = math.atan2(
+        float(base["Y"]) - float(target_xy[1]),
+        float(base["X"]) - float(target_xy[0]))
+    return _wrap_rad(bearing_to_base + math.pi
+                     + math.radians(float(delta_deg or 0.0)))
+
+
+def remote_ctrl_speed(st, speed_v, speed_w, duration_ms, log=None):
+    """直接写底盘遥控速度 `/Carrier/CarrierSpeed`(AP SDK 同款)。
+
+    字段 LineSpeed/AngularSpeed/duration 单位 mm/s、mrad/s、ms;
+    2026-12-07 反编译 APOSSDKHelp.Carrier.CarrierSpeed 确认。
+    """
+    try:
+        rc = st.carrier_speed(speed_v, speed_w, duration_ms)
+    except Exception as e:
+        if log:
+            log("[朝向] 遥控速度下发异常: %s" % e)
+        return False
+    if log:
+        log("[朝向] 遥控速度 v=%d w=%d dur=%dms rc=%s"
+            % (int(round(speed_v)), int(round(speed_w)),
+               int(round(duration_ms)), rc))
+    return int(rc) >= 0
+
+
+def remote_change_speed(st, speed_v, speed_w, duration_ms, log=None):
+    """直接发 `/event/task_manager change_speed`(底盘按整段时长执行)。
+
+    2026-12-08 实测: APOS 的 `/Carrier/CarrierSpeed` 会被拆成 500ms
+    小段下发, 按误差算出的长时长根本转不到; 直接 post 该事件时底盘
+    按整段 duration 执行, w=600、2000ms 实测转 66.2°(理论 68.8°)。
+    """
+    try:
+        st.post_event("/event/task_manager", "change_speed",
+                      {"duration": int(round(duration_ms)),
+                       "speed_v": int(round(speed_v)),
+                       "speed_w": int(round(speed_w))})
+    except Exception as e:
+        if log:
+            log("[朝向] change_speed 下发异常: %s" % e)
+        return False
+    if log:
+        log("[朝向] change_speed v=%d w=%d dur=%dms"
+            % (int(round(speed_v)), int(round(speed_w)),
+               int(round(duration_ms))))
+    return True
+
+
+def turn_to_heading(st, target_phi, log=None, stopped=None):
+    """到点后原地转到 target_phi(rad), 返回是否（按指令估算）到位。
+
+    通道: `/event/task_manager change_speed`(整段时长, 实测约 0.57rad/s)。
+    GetSlamPose 的 Phi 在纯原地旋转时不实时刷新(约 20° 一跳), 所以按
+    “角度→时长”分块开环旋转(每块 ≤90°); 若位姿恰好在块间刷新, 且与
+    指令估算接近, 就用实测值校正剩余角度。
+    遥控必须在桩外执行, 调用点位于划区清扫到达之后。
+    """
+    def _log(msg):
+        if log:
+            log(msg)
+
+    pose = _read_pose(st)
+    if not pose:
+        _log("[朝向] 读不到当前位姿, 跳过转向")
+        return False
+    start_cur = float(pose.get("Phi") or 0.0)
+    target = float(target_phi)
+    err = _wrap_rad(target - start_cur)
+    _log("[朝向] 目标 %.1f°, 当前 %.1f°, 误差 %.1f°"
+         % (math.degrees(target), math.degrees(start_cur),
+            math.degrees(err)))
+    if abs(err) <= REMOTE_TURN_TOL_RAD:
+        _log("[朝向] 已在目标朝向")
+        return True
+    deadline = time.time() + REMOTE_TURN_TIMEOUT_S
+    known = start_cur          # 已知/按指令估算的当前朝向
+    remaining = err
+    for _i in range(REMOTE_TURN_MAX_CHUNKS):
+        if abs(remaining) <= REMOTE_TURN_TOL_RAD:
+            break
+        if time.time() >= deadline:
+            _log("[朝向] 转向超时")
+            break
+        if stopped is not None and stopped.is_set():
+            break
+        sign = 1.0 if remaining > 0 else -1.0
+        chunk = min(abs(remaining), REMOTE_TURN_MAX_CHUNK_RAD)
+        dur_ms = int(round(chunk / REMOTE_TURN_RATE_RAD_S * 1000.0)) + _i
+        dur_ms = max(REMOTE_TURN_MIN_MS, dur_ms)
+        _log("[朝向] 第%d块 估算当前 %.1f°, 剩余 %.1f°, 下发 %dms"
+             % (_i + 1, math.degrees(known),
+                math.degrees(remaining), dur_ms))
+        if not remote_change_speed(
+                st, 0, sign * REMOTE_TURN_W_MRAD_S, dur_ms, _log):
+            _log("[朝向] 转向指令下发失败, 停止转向")
+            break
+        if not _sleep(dur_ms / 1000.0 + REMOTE_TURN_SETTLE_S, stopped):
+            break
+        prev = known
+        est = _wrap_rad(known + sign * chunk)
+        # 位姿若已刷新且与指令估算接近, 用实测校正; 否则继续按指令估算。
+        # ★ 纯旋转时 GetSlamPose 常滞后(一次跳约 20°), 读到的值可能还是
+        #   旋转前的旧值; 必须同时满足“比旋转前确实动了”且“接近估算”，
+        #   否则小角度会把旧值当刷新、重复下发同一段旋转。
+        pose = _read_pose(st)
+        cur = None
+        if pose:
+            cur = float(pose.get("Phi") or 0.0)
+        if cur is not None:
+            moved_deg = abs(math.degrees(_wrap_rad(cur - prev)))
+            diff_deg = abs(math.degrees(_wrap_rad(cur - est)))
+            min_moved = max(2.0, math.degrees(chunk) * 0.3)
+            if moved_deg >= min_moved and diff_deg <= 12.0:
+                known = cur
+                _log("[朝向] 位姿刷新: 当前 %.1f°, 剩余 %.1f°"
+                     % (math.degrees(cur),
+                        math.degrees(_wrap_rad(target - cur))))
+            else:
+                known = est
+        else:
+            known = est
+        remaining = _wrap_rad(target - known)
+    remote_change_speed(st, 0, 0, 1, _log)
+    pose = _read_pose(st)
+    meas = ""
+    if pose:
+        cur = float(pose.get("Phi") or 0.0)
+        meas = ", 实测当前 %.1f°(位姿可能滞后)" % math.degrees(cur)
+    _log("[朝向] 结束: 估算当前 %.1f°, 误差 %.1f°%s"
+         % (math.degrees(known), math.degrees(remaining), meas))
+    ok = abs(remaining) <= REMOTE_TURN_TOL_RAD * 2
+    _log("[朝向] 结果: %s" % ("到位" if ok else "未到位"))
+    return ok
 
 
 def _read_pose(st):
@@ -1083,6 +1501,8 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
               "completed": False, "cases": [], "build_map": bool(build_map),
               "nav_retries": int(nav_retries), "timeout_s": float(timeout)}
     backup = ""
+    original_mapid = ""
+    original_bkmap = ""
     started = False
     try:
         # 开测前电量守卫(用户 2026-12-04): 机器人正在充电/充满/烘干且
@@ -1091,6 +1511,14 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                                stopped=stop_event)
         if stop_event is not None and stop_event.is_set():
             raise _UserStopped()
+        # 重定位/回充测试统一先切仅扫模式再开始(用户 2026-12-07)
+        set_sweep_only(svc, _log)
+        # ★ 测试前先备份原地图: 测试会删当前/store 地图, 收尾要能加载回来
+        original_mapid = str(active_map_id(st) or "")
+        if original_mapid:
+            original_bkmap = backup_original_map(ip, original_mapid, _log)
+        result["original_mapid"] = original_mapid
+        result["original_bkmap"] = original_bkmap
         if build_map:
             _log("[准备] 准备回充专用图(优先复用, 没有则从当前地图导出)…")
             backup = ensure_dedicated_map(st, svc, ip, _log, stop_event,
@@ -1178,9 +1606,8 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                     target, back_m, raw_target = target_xy(
                         map_data, base, angle, dist)
                     if angle in (0, 180):
-                        _log("[选点] %d° 贴墙点向房间内移 %.2fm → (%.2f, %.2f)"
-                             % (angle, WALL_INWARD_M,
-                                raw_target[0], raw_target[1]))
+                        _log("[选点] %d° 贴墙点自动内移到自由区 → (%.2f, %.2f)"
+                             % (angle, raw_target[0], raw_target[1]))
                     if target is not None and back_m > 0:
                         real_m = math.hypot(target[0] - base["X"],
                                             target[1] - base["Y"])
@@ -1216,18 +1643,27 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                             if stop_event is not None and stop_event.is_set():
                                 break
                             _attempt += 1
+                            # 与重定位一致: 200mm 小区域、下发失败多重试;
+                            # 到点瞬间先暂停, 随后统一停任务转空闲再转向
                             nav = navigate_area_clean(
                                 st, svc, target, _log, stop_event,
-                                timeout=180.0, mcu=mcu, side_mm=150,
+                                timeout=180.0, mcu=mcu, side_mm=200,
                                 step_gap_s=STEP_GAP_S, start_retries=1,
                                 clear_on_arrival=True,
-                                cleanup_on_failure=True)
+                                cleanup_on_failure=False,
+                                arrive_tol_m=0.15)
                             if nav.get("arrived"):
                                 ok_nav = True
                                 pose = nav.get("pose")
                                 if pose:
                                     row["arrive_pose"] = [
                                         round(pose[0], 3), round(pose[1], 3)]
+                                    d_base = dist_to_base(pose, base)
+                                    if d_base is not None:
+                                        # 保留 2 位, 进一法(用户 2026-12-08)
+                                        row["arrive_dist"] = ceil_2(d_base)
+                                        _log("[精度] 到达点距基站 %.2fm"
+                                             % row["arrive_dist"])
                                 dev = nav.get("deviation_m")
                                 if dev is not None:
                                     row["arrive_dev"] = round(dev, 3)
@@ -1260,13 +1696,34 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                             else:
                                 row["reason"] = "导航失败"
                         else:
-                            # 到达后公共导航已立即暂停清扫/停导航/stop_clean,
-                            # 这里不再等空闲(会等机器人走回基站), 直接按间隔推进
+                            # 到点后严格按: 立刻暂停 -> 下发空闲 -> 遥控转向
+                            _log("[朝向] 到点: 先暂停清扫…")
+                            try:
+                                st.post_event("/event/task_manager",
+                                              "pause_clean_task", {})
+                            except Exception:
+                                pass
+                            _log("[朝向] 下发空闲并等待机器人停下…")
+                            _stop_clean_idle(
+                                st, svc, 20.0, _stop_flag(stop_event))
+                            orient_ok = True
+                            if delta is not None:
+                                target_phi = orientation_phi(base, target, delta)
+                                _log("[朝向] %d° %.1fm %s: 目标朝向 %.1f°"
+                                     % (angle, dist, orient,
+                                        math.degrees(target_phi)))
+                                orient_ok = turn_to_heading(
+                                    st, target_phi, _log, stop_event)
+                                row["orient_ok"] = bool(orient_ok)
+                                if not orient_ok:
+                                    _log("[朝向] %d° %.1fm %s 未转到目标朝向, "
+                                         "继续回充" % (angle, dist, orient))
+                            # 转向结束后才删地图: 先停稳/转完, 再删当前图
+                            # 和 store 图, 让机器人无图回充并重新建图
+                            _log("[朝向] 转向结束, 删除当前地图后下发回充")
                             _sleep(STEP_GAP_S, stop_event)
                             if backup:
-                                # 用户流程: 到点后删掉当前地图, 让机器人在
-                                # 无图状态下回充并重新建图
-                                if not _delete_current_map(st, _log):
+                                if not _delete_current_map(st, _log, ip=ip):
                                     _log("[地图] 删除当前地图失败, 回充继续")
                             _sleep(STEP_GAP_S, stop_event)
                             colli_last = {n: 0 for n, _p in COLLI_PATHS}
@@ -1274,14 +1731,11 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                             colli_hits = {}
                             ok = False
                             reason = ""
-                            try:
-                                _log("[回充] 下发回充指令 start_find_charger")
-                                sent = bool(svc.start_find_charger())
-                                _log("[回充] 回充指令返回: %s" % sent)
-                                if not sent:
-                                    reason = "回充指令下发失败"
-                            except Exception:
-                                reason = "回充指令下发失败"
+                            sent, stopped_by_user = send_find_charger_with_retry(
+                                svc, _log, stop_event)
+                            if not sent:
+                                reason = ("用户停止" if stopped_by_user
+                                          else "回充指令下发失败")
                             # 回充计时从"删图后真正下发回充"开始, 不含前面的间隔
                             t0 = time.time()
                             recharge_ts = time.time()
@@ -1290,6 +1744,8 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                             last_status = ""
                             resend_cnt = 0
                             last_resend = 0.0
+                            idle_since = None
+                            dock_seen = False
                             fault_logged = False
                             fault_events_seen = set()
                             fault_resume_cnt = 0
@@ -1304,18 +1760,19 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                                     batch = [ln for _ts, ln in
                                              mcu.log_since(recharge_ts)]
                                     recharge_ts = time.time()
+                                    # 故障事件提取统一走公共方法
+                                    for fev in fault_events_in_lines(batch):
+                                        if fev in fault_events_seen:
+                                            continue
+                                        fault_events_seen.add(fev)
+                                        fname = event_name(fev) or fev
+                                        row["faults"].append({
+                                            "time": time.strftime("%H:%M:%S"),
+                                            "event": fev,
+                                            "name": fname})
+                                        _log("[回充] 记录故障: %s(%s)"
+                                             % (fname, fev))
                                     for line in batch:
-                                        fev = fault_event_from_log_line(line)
-                                        if fev and fev not in fault_events_seen:
-                                            fault_events_seen.add(fev)
-                                            fname = event_name(fev) or fev
-                                            row["faults"].append({
-                                                "time": time.strftime(
-                                                    "%H:%M:%S"),
-                                                "event": fev,
-                                                "name": fname})
-                                            _log("[回充] 记录故障: %s(%s)"
-                                                 % (fname, fev))
                                         ev = _recharge_fail_event(line)
                                         if ev:
                                             if ev not in fault_events_seen:
@@ -1377,17 +1834,29 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                                             pass
                                 elif s:
                                     fault_logged = False
-                                # 开始回充 1 分钟内变待机: 重发一次;
-                                # 之后(或重发后仍待机)判本点回充失败, 继续下一点
+                                # 机器人进入回桩/对桩流程后, 状态短暂变 idle
+                                # 是正常的过渡, 不能再重发回充(会打断对桩)
+                                if s in ("work_status_back_charge",
+                                         "work_status_back_charge_pause",
+                                         "work_status_go_charge",
+                                         "work_status_base_station"):
+                                    dock_seen = True
+                                # 只有从未进入回桩流程、且空闲持续 10s 才重发;
+                                # 单次 idle 不再触发
                                 if s in ("work_status_idle",
                                          "work_status_dormant"):
-                                    if (resend_cnt == 0
-                                            and time.time() - t0 <= 60):
+                                    if dock_seen:
+                                        pass      # 已在对桩, 不重发
+                                    elif idle_since is None:
+                                        idle_since = time.time()
+                                    elif time.time() - idle_since < 10.0:
+                                        pass
+                                    elif (resend_cnt == 0
+                                          and time.time() - t0 <= 60):
                                         resend_cnt += 1
                                         last_resend = time.time()
-                                        _log("[回充] 开始回充 1 分钟内变%s, "
-                                             "重发一次回充"
-                                             % (status_label(s) or s))
+                                        _log("[回充] 持续空闲 %.1fs, 重发一次回充"
+                                             % (time.time() - idle_since))
                                         try:
                                             st.post_event(
                                                 "/event/onboard_ui",
@@ -1404,10 +1873,12 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                                     else:
                                         reason = "回充失败(%s)" % (
                                             status_label(s) or s)
-                                        _log("[回充] 机器人回到%s, 判本点回充"
+                                        _log("[回充] 机器人持续%s, 判本点回充"
                                              "失败, 继续下一个点"
                                              % (status_label(s) or s))
                                         break
+                                else:
+                                    idle_since = None
                                 ir = _read_ir(st)
                                 if ir != last_ir:
                                     last_ir = ir
@@ -1477,6 +1948,11 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
     except Exception as e:
         result["end_reason"] = "启动失败: %s" % e
         _log("[失败] %s" % e)
+        try:
+            import traceback
+            _log("[失败] 调用栈:\n%s" % traceback.format_exc())
+        except Exception:
+            pass
     finally:
         result["end_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         try:
@@ -1484,6 +1960,13 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
                           {"node_name": "move_target"})
         except Exception:
             pass
+        # ★ 收尾: 加载回测试前的地图(用户 2026-12-08)
+        if original_mapid:
+            try:
+                restore_original_map(st, ip, original_mapid,
+                                     original_bkmap, _log)
+            except Exception as e:
+                _log("[收尾] 恢复原地图异常: %s" % e)
         # 专用图持久化保留: 后续测试直接复用, 不再每次建图/保存
         if backup:
             _log("[地图] 回充专用图保留: %s" % backup)
@@ -1543,8 +2026,8 @@ def _write_recharge_report(result, base, log_fn):
 
         ws2 = wb.create_sheet("点位明细")
         headers = ["#", "点位", "朝向", "导航", "回充结果", "用时(s)",
-                   "回充时限(s)", "时间判定", "碰撞方向", "碰撞次数",
-                   "故障记录", "失败原因"]
+                   "距基站(m)", "回充时限(s)", "时间判定", "碰撞方向",
+                   "碰撞次数", "故障记录", "失败原因"]
         for c, h in enumerate(headers, 1):
             cell = ws2.cell(1, c, h)
             cell.font = Font(bold=True, color="FFFFFF")
@@ -1563,11 +2046,14 @@ def _write_recharge_report(result, base, log_fn):
             vals = [item.get("index"),
                     "%s° %.1fm" % (item.get("angle"), item.get("dist")),
                     item.get("orient"), item.get("nav"), item.get("result"),
-                    secs, limit, judge, item.get("colli_dir"),
-                    item.get("colli_cnt"), item.get("fault_text"),
-                    item.get("reason")]
+                    secs, item.get("arrive_dist"), limit, judge,
+                    item.get("colli_dir"), item.get("colli_cnt"),
+                    item.get("fault_text"), item.get("reason")]
             for c, v in enumerate(vals, 1):
                 ws2.cell(r, c, v)
+            # 距基站固定显示 2 位小数(四舍五入后的值)
+            if item.get("arrive_dist") is not None:
+                ws2.cell(r, 7).number_format = "0.00"
         for idx in range(1, len(headers) + 1):
             ws2.column_dimensions[get_column_letter(idx)].width = 14
         wb.save(path)

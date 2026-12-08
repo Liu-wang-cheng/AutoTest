@@ -140,6 +140,28 @@ def test_if_parent_row_appears_before_substeps(win):
     assert texts == ["判断是否需要清洁", "[条件成立] 点开始清扫", "[条件成立] 等一下"],         f"父 if 行必须在子步骤之前: {texts}"
 
 
+def test_precondition_menu_shows_enabled_state(win, monkeypatch):
+    """前置条件下拉用「启用/不启用」文字+圆点表示状态(Win11 原生勾不可见)."""
+    monkeypatch.setattr(win, "_save_preconditions", lambda: None)
+    win.preconditions = [{"type": "steps", "name": "前置A", "steps": [],
+                          "enabled": True}]
+    win._build_pre_menu()
+    acts = [a for a in win.pre_menu.actions() if a.isCheckable()]
+    assert len(acts) == 1
+    assert acts[0].text().startswith("启用 · ")
+    acts[0].setChecked(False)
+    assert win.preconditions[0]["enabled"] is False
+    assert acts[0].text().startswith("不启用 · ")
+
+
+def test_case_row_icon_reflects_enabled_state(qapp):
+    """用例列表行首图标要能区分启用/不启用(原生勾在 Win11 不可见)."""
+    from gui.style import case_row_icon
+    on = case_row_icon(True, "idle").pixmap(80, 20).toImage()
+    off = case_row_icon(False, "idle").pixmap(80, 20).toImage()
+    assert on != off
+
+
 def test_stopped_preconditions_are_not_shown(qapp, monkeypatch, tmp_path):
     """★ 停止时**未执行到**的前置项不显示(用户 2026-10-15: "停止后后续测试项不是不
     应该显示出来吗"): 会话层仍记录 skipped 供内部判断, 但结果表/报告不落行。"""
@@ -803,6 +825,45 @@ def win_with_cases(qapp, monkeypatch, tmp_path):
     w.close()
 
 
+def test_case_list_toggle_button_and_sort(win_with_cases, monkeypatch):
+    """全选/反选同一按钮; 排序弹窗确认后只重排当前用例组, 不改步骤."""
+    win = win_with_cases
+    win._collapsed_groups.clear()
+    win._known_groups.update(win._list_group_dirs())
+    win._fill_case_list()
+    win.case_list.setCurrentRow(case_row_index(win.case_list, 0))
+    group = win._target_group_for_bulk_check()
+    scoped = win._scoped_case_paths(group)
+    assert scoped
+    win.on_toggle_all_cases()
+    assert win.all_btn.text() == "反选"
+    assert all(p in win._checked for p in scoped)
+    win.on_toggle_all_cases()
+    assert win.all_btn.text() == "全选"
+    assert not any(p in win._checked for p in scoped)
+    # 排序: 假弹窗把本组倒序, 确认后只重排该组
+    import gui.dialogs as dlgmod
+    from PySide6.QtWidgets import QDialog
+    group_paths = [p for p in win._all_case_paths
+                   if win._group_of(p) == group]
+    assert len(group_paths) == 2
+
+    class FakeDlg:
+        def __init__(self, items, parent=None, title=""):
+            self._keys = [k for k, _label in reversed(items)]
+
+        def exec(self):
+            return QDialog.Accepted
+
+        def ordered_keys(self):
+            return self._keys
+
+    monkeypatch.setattr(dlgmod, "CaseOrderDialog", FakeDlg)
+    win.on_sort_cases()
+    got = sorted(group_paths, key=lambda p: win._read_case_order(p) or 0)
+    assert got == list(reversed(group_paths))
+
+
 def test_case_list_is_qlistwidget_and_in_same_column(win_with_cases):
     """self.case_list 必须是真正的 QListWidget(曾被 panel 覆盖 → 勾选/运行必炸)"""
     from PySide6.QtWidgets import QListWidget
@@ -971,8 +1032,8 @@ def test_case_list_visual_and_interaction_rules(win_with_cases):
     assert it0.sizeHint().height() >= 24, "行高要容得下箭头绘制"
     assert win.case_list.itemWidget(it0) is None, "禁止 setItemWidget(会盖 indicator/拦事件/断拖拽)"
     assert "QListWidget#caseList::item:selected" in mw.STYLESHEET
-    assert "QListWidget#caseList::indicator" not in mw.STYLESHEET, \
-        "勾选框用原生样式,不定义 indicator 规则"
+    assert ("QListWidget#caseList::indicator { width: 0px; height: 0px; }"
+            in mw.STYLESHEET), "启用状态画在 icon 位, 原生 indicator 应隐藏"
     assert isinstance(win.case_list.itemDelegate(), mw.CaseItemDelegate)
 
 def test_drop_emits_moved_deferred():
@@ -1009,40 +1070,110 @@ def test_case_list_no_focus_rect_and_drag_snapshot(win_with_cases):
     it0 = win.case_list.item(case_row_index(win, 0))
     assert it0.text() == os.path.splitext(os.path.basename(it0.data(0x0100)))[0], \
         "item 必须带用例名(拖拽快照的数据源)"
-    assert "QListWidget#caseList::indicator" not in mw.STYLESHEET, \
-        "勾选框用原生样式,不定义 indicator 规则"
+    assert ("QListWidget#caseList::indicator { width: 0px; height: 0px; }"
+            in mw.STYLESHEET), "启用状态画在 icon 位, 原生 indicator 应隐藏"
 
 
-def test_case_arrows_real_click(qapp, monkeypatch, tmp_path):
-    """★ QTest 真实鼠标链点击行内箭头命中区 → 顺序变化(delegate 命中方案)"""
+def test_case_group_arrows_real_click(qapp, monkeypatch, tmp_path):
+    """组头 ↑↓ 真实点击 → 移动用例组; 用例行不再有箭头(用户 2026-12-08)."""
     from PySide6.QtCore import Qt, QPoint
     from PySide6.QtTest import QTest
     from gui import main_window as mw
-    d = tmp_path / "Test_cases" / "涂鸦智能"
-    d.mkdir(parents=True)
-    for n in ("全局清扫", "划区清扫"):
+    base = tmp_path / "Test_cases"
+    for g, n in (("组甲", "用例一"), ("组乙", "用例二")):
+        d = base / g
+        d.mkdir(parents=True)
         (d / f"{n}.yaml").write_text(
             "module: %s\ncases: [{name: a, steps: []}]\n" % n, encoding="utf-8")
-    monkeypatch.setattr(mw, "CASES_DIR", str(tmp_path / "Test_cases"), raising=False)
+    monkeypatch.setattr(mw, "CASES_DIR", str(base), raising=False)
     w = mw.MainWindow()
-    # 本用例测"点击折叠", 需从展开态起步(界面默认收起, 见 conftest 的说明)
     w._collapsed_groups.clear()
     w._known_groups.update(w._list_group_dirs())
     w._fill_case_list()
     w.resize(900, 700)
     w.show()
+    calls = []
+    w._move_group = lambda g, d: calls.append((g, d))
     try:
         qapp.processEvents()
         lst = w.case_list
-        rect = lst.visualItemRect(lst.item(case_row_index(lst, 0)))
+        head_item = next(lst.item(i) for i in range(lst.count())
+                         if lst.item(i).data(Qt.UserRole) is None
+                         and lst.item(i).data(mw.CASE_STATE_ROLE))
+        head_row = lst.row(head_item)
+        rect = lst.visualItemRect(head_item)
         QTest.mouseClick(lst.viewport(), Qt.LeftButton,
-                         pos=QPoint(rect.right() - 11, rect.center().y()))   # ↓ 命中区
+                         pos=QPoint(rect.right() - 11, rect.center().y()))
         qapp.processEvents()
-        got = [os.path.basename(lst.item(i).data(Qt.UserRole))
-               for i in range(lst.count()) if lst.item(i).data(Qt.UserRole)]
-        assert got == ["划区清扫.yaml", "全局清扫.yaml"], "行内箭头真实点击必须生效"
+        assert calls == [(str(head_item.data(mw.CASE_STATE_ROLE)), 1)]
+        # 用例行右侧点击不再触发移动
+        case_item = next(lst.item(i) for i in range(lst.count())
+                         if lst.item(i).data(Qt.UserRole))
+        rect2 = lst.visualItemRect(case_item)
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton,
+                         pos=QPoint(rect2.right() - 11, rect2.center().y()))
+        qapp.processEvents()
+        assert len(calls) == 1
     finally:
         w.close()
+
+def test_case_order_dialog_moves(qapp):
+    """排序窗口: 上移/下移只调整用例顺序, 返回新顺序."""
+    from gui.dialogs import CaseOrderDialog
+    dlg = CaseOrderDialog([("a", "A"), ("b", "B"), ("c", "C")])
+    dlg.listw.setCurrentRow(0)
+    dlg._move(1)
+    assert dlg.ordered_keys() == ["b", "a", "c"]
+    dlg.listw.setCurrentRow(2)
+    dlg._move(-1)
+    assert dlg.ordered_keys() == ["b", "c", "a"]
+    dlg.close()
+
+
+def test_move_group_reorders_and_persists(qapp, monkeypatch, tmp_path):
+    """组头 ↑↓: 调整用例组顺序并写入 QSettings(不影响用例步骤)."""
+    import gui.case_files as cf
+    from PySide6.QtCore import Qt
+    from gui import main_window as mw
+
+    store = {}
+
+    class FakeS:
+        def value(self, k, default=None):
+            return store.get(k, default)
+
+        def setValue(self, k, v):
+            store[k] = v
+
+    monkeypatch.setattr(cf, "QSettings", lambda *a, **k: FakeS())
+    base = tmp_path / "Test_cases"
+    for g in ("甲组", "乙组"):
+        d = base / g
+        d.mkdir(parents=True)
+        (d / "用例.yaml").write_text(
+            "module: x\ncases: [{name: a, steps: []}]\n", encoding="utf-8")
+    monkeypatch.setattr(mw, "CASES_DIR", str(base), raising=False)
+    w = mw.MainWindow()
+    w._collapsed_groups.clear()
+    w._known_groups.update(w._list_group_dirs())
+    w._fill_case_list()
+    try:
+        heads = [w.case_list.item(i).data(mw.CASE_STATE_ROLE)
+                 for i in range(w.case_list.count())
+                 if w.case_list.item(i).data(Qt.UserRole) is None
+                 and w.case_list.item(i).data(mw.CASE_STATE_ROLE)]
+        assert len(heads) == 2
+        first, second = heads
+        w._move_group(second, -1)
+        heads = [w.case_list.item(i).data(mw.CASE_STATE_ROLE)
+                 for i in range(w.case_list.count())
+                 if w.case_list.item(i).data(Qt.UserRole) is None
+                 and w.case_list.item(i).data(mw.CASE_STATE_ROLE)]
+        assert heads == [second, first]
+        assert store.get("ui/group_order") == [second, first]
+    finally:
+        w.close()
+
 
 def test_case_row_name_click_selects(qapp, monkeypatch, tmp_path):
     """点击用例名区(视口坐标,避开 indicator/箭头)→ 行被选中"""
@@ -1117,11 +1248,11 @@ def test_spinbox_buttons_inset_rules():
         assert rule in mw.STYLESHEET, f"缺少规则: {rule}"
 
 
-def test_case_checkbox_native_style():
-    """用例勾选框 = Qt 原生样式(QSS 不定义 indicator;勾选/样式由系统主题绘制)"""
+def test_case_checkbox_uses_state_chip():
+    """用例启用状态画在行首 icon 位; 原生 indicator 隐藏(Win11 上勾不可见)."""
     import gui.main_window as mw
-    assert "QListWidget#caseList::indicator" not in mw.STYLESHEET, \
-        "原生勾选框就不要自定义 indicator 规则"
+    assert ("QListWidget#caseList::indicator { width: 0px; height: 0px; }"
+            in mw.STYLESHEET)
     assert "@CHECK_TICK@" not in mw.STYLESHEET
 
 
@@ -4787,13 +4918,13 @@ def test_case_list_header_has_no_delete_button(win_with_cases):
     from PySide6.QtWidgets import QPushButton
 
     win = win_with_cases
-    # ★ 主窗口里现在还有续航测试页的「全选」，按「同面板里带清空」定位用例列表面板
+    # ★ 主窗口里还有续航测试页的「全选」，按「同面板里带排序」定位用例列表面板
     panels = [b.parentWidget() for b in win.findChildren(QPushButton)
               if b.text() == "全选"]
     panel = next(p for p in panels
-                 if any(x.text() == "清空" for x in p.findChildren(QPushButton)))
+                 if any(x.text() == "排序" for x in p.findChildren(QPushButton)))
     texts = [b.text() for b in panel.findChildren(QPushButton)]
-    assert "全选" in texts and "清空" in texts, texts
+    assert "全选" in texts and "排序" in texts, texts
     assert "删除" not in texts, texts
     item = _find_case_item(win, "全局清扫.yaml")
     labels = [a.text() for a in win._case_context_menu(item).actions() if a.text()]

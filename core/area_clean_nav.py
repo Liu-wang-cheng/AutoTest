@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """小区域划区清扫导航到点(回充/重定位共用).
 
-下发 0.15m 点区域清扫, 机器人原生任务会自动下桩并导航; 到达判定用
+下发 0.15~0.2m 小区域划区清扫, 机器人原生任务会自动下桩并导航; 到达判定用
 `move_area` 导航节点完成事件 / 清扫完成事件, 位姿只做精度记录和兜底。
 
 约定:
@@ -117,7 +117,7 @@ def navigate_area_clean(st, svc, target, log, stopped=None, timeout=180.0,
                         mcu=None, side_mm=150, step_gap_s=STEP_GAP_S,
                         start_retries=1, monitor=None,
                         clear_on_arrival=True, cleanup_on_failure=True,
-                        done_statuses=None):
+                        done_statuses=None, arrive_tol_m=None):
     """小区域划区清扫导航到 target(m), 返回结果 dict.
 
     monitor(status, pose, batch, elapsed) 可返回非空字符串作为中止原因,
@@ -130,9 +130,11 @@ def navigate_area_clean(st, svc, target, log, stopped=None, timeout=180.0,
     # 到位门槛: 小区域(回充 150mm/重定位 200mm)统一按 0.3m 严格判定;
     # 大面积清扫时按区域半宽自适应, 允许在区域边缘附近到点
     area_half = float(side_mm) / 2000.0
-    arrive_tol = max(0.3, area_half * 1.1)
-    clean_tol = max(0.3, area_half * 1.2)
-    status_tol = max(0.30, area_half * 0.95)
+    # 共用方法, 容差由调用方决定: 重定位默认 0.3m, 回充显式传 0.2m
+    base_tol = (float(arrive_tol_m) if arrive_tol_m is not None else 0.3)
+    arrive_tol = max(base_tol, area_half * 1.1)
+    clean_tol = max(base_tol, area_half * 1.2)
+    status_tol = max(base_tol, area_half * 0.95)
     entry = point_area_entry(center, side=side_mm, count=1)
     task_ok = False
     ok_area = ok_start = False
@@ -146,15 +148,37 @@ def navigate_area_clean(st, svc, target, log, stopped=None, timeout=180.0,
         task_ok = bool(ok_area and ok_start)
         if task_ok:
             break
-        log("[导航] 区域清扫下发失败(区域 %s/启动 %s), 重试 %d/%d"
+        log("[导航] 划区清扫下发失败(区域 %s/启动 %s), 重试 %d/%d"
             % (ok_area, ok_start, attempt, start_retries))
         sleep(step_gap_s, stopped)
     log("[导航] %.2fm 划区清扫目标=(%.2f, %.2f), 区域=%s, 启动=%s"
         % (side_mm / 1000.0, target_m[0], target_m[1], ok_area, ok_start))
+    fallback_pose = None
     if not task_ok:
-        return {"arrived": False, "reason": "区域清扫任务下发失败",
-                "pose": None, "deviation_m": None, "status": "",
-                "event": "", "target_mm": center, "elapsed": 0.0}
+        # APOS 上传流重建时 set_area_info/start_area_clean 可能返回 False,
+        # 但指令已经到机器人(2026-12-07 实测: 机器人几秒就扫完/回充了).
+        # 不能原地等 25 秒 —— 立刻看位姿, 没到就继续主循环观察, 由位姿/
+        # 清扫路径事件判断到达; 不因命令回执直接判失败。
+        log("[导航] 划区清扫下发未确认, 立刻用位姿确认…")
+        pp = read_pose(st)
+        if pp:
+            # read_pose 返回 dict(X/Y/Phi/Result); 之前误用 pp[0] 触发
+            # KeyError: 0, 导致整轮回充测试以“启动失败: 0”退出
+            try:
+                px = float(pp.get("X"))
+                py = float(pp.get("Y"))
+            except (TypeError, ValueError):
+                px = py = None
+            if px is not None and py is not None \
+                    and (abs(px) > 1e-6 or abs(py) > 1e-6):
+                dev = pose_deviation_m({"X": px, "Y": py}, target_m)
+                if dev is not None and dev <= arrive_tol:
+                    fallback_pose = (px, py)
+                    log("[导航] 位姿已在目标区域(偏差 %.2fm), 按到达处理" % dev)
+        if fallback_pose is None:
+            log("[导航] 位姿未到目标, 继续观察清扫路径/状态, 不直接判失败")
+            # 命令可能已发出; 60 秒内等位姿/清扫路径兜底, 超时才失败
+            timeout = min(float(timeout) if timeout else 60.0, 60.0)
 
     t0 = time.time()
     last_log_ts = start_ts
@@ -171,12 +195,15 @@ def navigate_area_clean(st, svc, target, log, stopped=None, timeout=180.0,
     pending_node_done = False
     pending_done_ts = 0.0
     arrived = False
+    if fallback_pose is not None:
+        nav_pose = fallback_pose
+        arrived = True
     reason = ""
     status = ""
     done = done_statuses if done_statuses is not None else _DONE_STATUSES
     # timeout<=0 表示不限时(导航到点一直等, 由不可达/故障/用户停止中止)
     endless = timeout is None or float(timeout) <= 0
-    while endless or time.time() - t0 < float(timeout):
+    while not arrived and (endless or time.time() - t0 < float(timeout)):
         if _stopped(stopped):
             reason = "用户停止"
             break
@@ -242,18 +269,31 @@ def navigate_area_clean(st, svc, target, log, stopped=None, timeout=180.0,
             if hit:
                 reason = str(hit)
                 break
-        if status == "work_status_error":
+        # 有 monitor 的调用方(重定位)自带故障确认/恢复逻辑, 由它返回原因;
+        # 这里立即中止会跳过"先发继续清扫观察 10 秒"的恢复机会(用户 2026-12-08)
+        if status == "work_status_error" and monitor is None:
             reason = "机器人故障(%s)" % (status_label(status) or status)
             break
         nav_dist = pose_deviation_m(
             {"X": nav_pose[0], "Y": nav_pose[1]} if nav_pose else {}, target_m)
+        if nav_dist is None:
+            pp = read_pose(st)
+            if abs(float(pp.get("X") or 0)) > 1e-6 \
+                    or abs(float(pp.get("Y") or 0)) > 1e-6:
+                nav_pose = (float(pp.get("X")), float(pp.get("Y")))
+                nav_dist = pose_deviation_m(
+                    {"X": nav_pose[0], "Y": nav_pose[1]}, target_m)
+        # 小区域几秒就扫完, 不能只等事件/状态; 位姿进目标容差立即算到达
+        pose_reached = nav_dist is not None and nav_dist <= arrive_tol
+        if pose_reached:
+            arrival_event = arrival_event or "位姿到达"
         clean_evt = finish_evt in (
             "clean_finish", "point_clean_finish",
             "cur_point_clean_finish", "area_clean_finish")
         node_evt = finish_evt in ("navigator_node_done", "task_node_done")
         # 1) 导航器"到达目标区域"事件(最快最准); 但必须先校验位姿,
         #    否则上一任务残留/异常事件会在机器人还在基站时误判到点
-        reached = False
+        reached = bool(pose_reached)
         if area_arrived:
             if nav_dist is None or nav_dist > arrive_tol:
                 pp = read_pose(st)

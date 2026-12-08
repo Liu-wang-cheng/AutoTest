@@ -187,6 +187,19 @@ def test_fault_event_from_log_line_formats():
     assert fault_event_from_log_line("normal clean log") == ""
 
 
+def test_fault_events_in_lines_common_helper():
+    """故障事件批量提取(去重、保序), 重定位/回充共用."""
+    from core.apos.faults import fault_events_in_lines
+    lines = ["play beep error_physical_trapped",
+             "Recv event_id error_wheel_lift_error",
+             "again error_physical_trapped",
+             "normal clean log"]
+    assert fault_events_in_lines(lines) == [
+        "error_physical_trapped", "error_wheel_lift_error"]
+    assert fault_events_in_lines([]) == []
+    assert fault_events_in_lines(None) == []
+
+
 def test_read_remote_fault_events_filters_faults(monkeypatch):
     """SSH shm 事件日志补齐: 只留故障类事件名。"""
     import io
@@ -483,8 +496,8 @@ def test_pct_text_hides_unknown_battery():
     assert _pct_text(20) == "20%"
 
 
-def test_keepalive_ap_mode_uses_longer_backoff(monkeypatch):
-    """AP 共存：重连退避 0/5/15 秒，失败后 60 秒再试。"""
+def test_keepalive_ap_mode_prioritizes_reconnect(monkeypatch):
+    """AP 共存：本工具优先，重连 0/1/2 秒，失败后 5 秒再试。"""
     from core import endurance as en
     from core.apos import test_runtime as rt
     monkeypatch.setattr(rt, "autopack_running", lambda: True)
@@ -503,13 +516,14 @@ def test_keepalive_ap_mode_uses_longer_backoff(monkeypatch):
     state = {}
     assert en._keepalive(St(), state, logs.append,
                          "1.2.3.4", ["/A"]) is False
-    assert sleeps == [5.0, 15.0]
-    assert "AP 共存" in logs[-1]
-    assert "60 秒后重试" in logs[-1]
+    assert sleeps == [1.0, 2.0]
+    assert any("优先保活" in line for line in logs)
+    assert "5 秒后重试" in logs[-1]
     assert state["next_try"] > time.time()
 
 
-def test_stream_fresh_ap_mode_tolerates_longer_gap(monkeypatch):
+def test_stream_fresh_ap_mode_uses_shorter_window(monkeypatch):
+    """AP 共存时本工具优先：更早发现断流。"""
     from core import endurance as en
     from core.apos import test_runtime as rt
     monkeypatch.setattr(rt, "autopack_running", lambda: True)
@@ -523,7 +537,8 @@ def test_stream_fresh_ap_mode_tolerates_longer_gap(monkeypatch):
             return self._last
 
     now = time.time()
-    assert en._stream_fresh(St(True, now - 25)) is True
+    assert en._stream_fresh(St(True, now - 10)) is True
+    assert en._stream_fresh(St(True, now - 25)) is False
 
 
 def test_stream_fresh_only_counts_recent_events():

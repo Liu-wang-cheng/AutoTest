@@ -672,7 +672,6 @@ def test_precondition_types_cover_defaults():
 
 def test_precondition_dialogs_do_not_auto_close(qapp, monkeypatch, tmp_path):
     """★ 对话框按钮不得响应回车/焦点变化(autoDefault), 否则点某个勾选框就会关窗"""
-    from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from gui import main_window as mw
     items = [{"type": "restart", "enabled": True},
@@ -691,15 +690,17 @@ def test_precondition_dialogs_do_not_auto_close(qapp, monkeypatch, tmp_path):
             b = dlg.table.cellWidget(0, col)
             assert not b.autoDefault() and not b.isDefault(), \
                 f"表格第{col}列按钮不应是默认按钮"
-        # ★ 第一列是表格原生 checkState(不用 cellWidget —— 后者会闪烁)
-        assert dlg.table.cellWidget(0, 0) is None, "第一列不应嵌控件"
-        it = dlg.table.item(0, 0)
-        assert it is not None and (it.flags() & Qt.ItemIsUserCheckable), "应为原生勾选"
-        it.setCheckState(Qt.Unchecked)          # 模拟取消勾选
+        # ★ 第一列现在是「启用/不启用」按钮(Win11 原生勾选标记不可见)
+        from gui.widgets import EnableButton
+        host = dlg.table.cellWidget(0, 0)
+        assert host is not None, "第一列应为启用按钮容器"
+        btn = host.findChild(EnableButton)
+        assert btn is not None and btn.isChecked()
+        btn.setChecked(False)                   # 模拟取消启用
         qapp.processEvents()
-        assert dlg.isVisible(), "改动勾选不应关闭对话框"
-        assert dlg.items[0]["enabled"] is False, "勾选变化应同步到 items"
-        it.setCheckState(Qt.Checked)
+        assert dlg.isVisible(), "改动启用状态不应关闭对话框"
+        assert dlg.items[0]["enabled"] is False, "启用变化应同步到 items"
+        btn.setChecked(True)
         qapp.processEvents()
         assert dlg.items[0]["enabled"] is True
     finally:

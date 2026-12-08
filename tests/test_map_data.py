@@ -376,3 +376,110 @@ def test_fetch_map_isolated_reuses_until_token_changes(monkeypatch):
         assert len(calls) == 2          # token 变化才重读
     finally:
         md.invalidate_shared_map()
+
+
+def test_read_active_map_without_map_raises_no_map():
+    """设备没有地图是正常状态, 不能当成读取失败(用户 2026-12-07)."""
+    import core.apos.map_data as md
+
+    class St:
+        def call_service(self, path, payload=None, timeout_ms=8000):
+            return {"data": {"Mapinfo": {}}}
+
+        def read_file_bytes(self, path, timeout_ms=0):
+            return b""
+
+    with pytest.raises(md.NoMapError) as ei:
+        md.read_active_map(St())
+    assert str(ei.value) == md.NO_MAP_MESSAGE
+
+
+def test_fetch_map_does_not_fallback_to_ssh_when_no_map(monkeypatch):
+    """无地图时不要回退 SSH/反复报读取失败."""
+    import core.apos.map_data as md
+    calls = []
+
+    def apos(*_a, **_k):
+        raise md.NoMapError()
+
+    def ssh(*_a, **_k):
+        calls.append("ssh")
+        return {"via": "ssh"}
+
+    monkeypatch.setattr(md, "_fetch_map_apos", apos)
+    monkeypatch.setattr(md, "_fetch_map_ssh", ssh)
+    with pytest.raises(md.NoMapError):
+        md.fetch_map("1.2.3.4")
+    assert calls == []
+
+
+def test_map_error_text_distinguishes_no_map():
+    from gui.area_cell import map_error_text
+    title, text = map_error_text("当前设备无地图")
+    assert title == "当前设备无地图"
+    assert "没有可用地图" in text
+    title2, _ = map_error_text("SSH 连接失败")
+    assert title2 == "读取地图失败"
+
+
+def test_map_cache_reports_no_map_to_waiter():
+    import gui.area_cell as ac
+
+    class P(ac.MapCacheMixin):
+        def __init__(self):
+            self._init_map_cache()
+
+        def _ip(self):
+            return "1.2.3.4"
+
+    p = P()
+    got = []
+    p._map_waiters["1.2.3.4"] = [(lambda _d: None, got.append)]
+    p._on_map_fetched("1.2.3.4", None, "no_map")
+    assert got == ["当前设备无地图"]
+
+
+def test_connect_tries_all_three_ssh_passwords(monkeypatch):
+    """三种 root 密码依次尝试, 全失败才算连接不上(用户 2026-12-07)."""
+    import paramiko
+    import core.apos.map_data as md
+    tried = []
+
+    class FakeClient:
+        def set_missing_host_key_policy(self, *_a):
+            pass
+
+        def connect(self, ip, username=None, password=None, **_k):
+            tried.append(password)
+            if password != "":
+                raise RuntimeError("auth failed")
+
+        def get_transport(self):
+            return self
+
+        def set_keepalive(self, *_a):
+            pass
+
+    monkeypatch.setattr(paramiko, "SSHClient", FakeClient)
+    c, err = md._connect("1.2.3.4", 1)
+    assert c is not None and err is None
+    assert tried == ["inmotion123", "autopack1688", ""]
+
+
+def test_connect_reports_failure_only_after_all_passwords(monkeypatch):
+    import paramiko
+    import core.apos.map_data as md
+    tried = []
+
+    class FakeClient:
+        def set_missing_host_key_policy(self, *_a):
+            pass
+
+        def connect(self, ip, username=None, password=None, **_k):
+            tried.append(password)
+            raise RuntimeError("auth failed")
+
+    monkeypatch.setattr(paramiko, "SSHClient", FakeClient)
+    c, err = md._connect("1.2.3.4", 1)
+    assert c is None and isinstance(err, RuntimeError)
+    assert tried == ["inmotion123", "autopack1688", ""]

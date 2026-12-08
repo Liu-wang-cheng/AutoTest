@@ -25,6 +25,13 @@ UNKNOWN = 127
 SEG_UNKNOWN = 255
 SEG_IGNORE = 15          # 分割图里的空白/边界标记
 
+#: 设备当前没有可用地图(正常状态, 不是读取失败; 用户 2026-12-07)
+NO_MAP_MESSAGE = "当前设备无地图"
+
+
+class NoMapError(RuntimeError):
+    """设备当前没有可用地图, 调用方应提示"当前设备无地图"而不是读取失败."""
+
 
 def _extract_to(ssh, remote_dir):
     """在机器人 /tmp 解压 record.tar.gz, 返回远程目录。"""
@@ -226,6 +233,9 @@ def read_active_map(st, log=None, need_pack_info=True, require_mapid=True):
     can_pack = False
     if map_data is None:
         if not record_md.get("width"):
+            if str(active_id or "").strip() in ("", "0"):
+                # 活动 mapID 为空/0 且 record 里也没有地图: 设备本来就没地图
+                raise NoMapError(NO_MAP_MESSAGE)
             raise RuntimeError(
                 "无法解析当前地图: record 包不完整且活动地图 bkmap 读取失败")
         map_data = record_md
@@ -438,6 +448,9 @@ def fetch_map(ip, timeout=8.0, attempts=2, stream=None):
             md = _fetch_map_apos(ip, timeout, stream=stream)
             _attach_charger_zone(md, stream, ip)
             return md
+        except NoMapError:
+            # 设备没地图: 不是读取失败, 不要回退 SSH/反复重试
+            raise
         except Exception as e:
             log.info("[地图] APOS 读取失败，回退 SSH: %s" % e)
         md = _fetch_map_ssh(ip, timeout, attempts)

@@ -765,14 +765,14 @@ class MainWindow(CaseFileMixin, QMainWindow):
         list_title.setStyleSheet("color:#2563eb; font-weight:bold; font-size:13px;")
         head.addWidget(list_title)
         head.addStretch(1)
-        all_btn = QPushButton("全选")
-        all_btn.setToolTip("勾选当前所选 APP 组的全部用例(没选用例时才勾选全部)")
-        all_btn.clicked.connect(self.on_select_all_cases)
-        head.addWidget(all_btn)
-        none_btn = QPushButton("清空")
-        none_btn.setToolTip("取消当前所选 APP 组的勾选(没选用例时才清全部)")
-        none_btn.clicked.connect(self.on_clear_cases)
-        head.addWidget(none_btn)
+        self.all_btn = QPushButton("全选")
+        self.all_btn.setToolTip("全选/反选: 优先作用于当前所选 APP 组")
+        self.all_btn.clicked.connect(self.on_toggle_all_cases)
+        head.addWidget(self.all_btn)
+        sort_btn = QPushButton("排序")
+        sort_btn.setToolTip("按组名+用例名排序当前列表, 并写回 case_order")
+        sort_btn.clicked.connect(self.on_sort_cases)
+        head.addWidget(sort_btn)
         # ★ 列表头部的「删除」按钮已去掉(用户 2026-10-19): 删除是危险动作,
         #   统一收进右键菜单, 避免误点。on_delete_selected 仍由右键菜单调用。
         v.addLayout(head)
@@ -782,6 +782,7 @@ class MainWindow(CaseFileMixin, QMainWindow):
         self.case_list = CaseListWidget()
         self.case_list.setObjectName("caseList")
         self.case_list.set_owner(self)
+        self.case_list.setIconSize(QSize(CASE_CHIP_W + _LAMP_SIZE + 8, _LAMP_SIZE + 6))
         self.case_list.setFixedWidth(170)    # 缩短一点(用户 2026-12-01);高度随步骤详情区填满右列
         self._case_states = {}               # path → 'running'/'passed'/'failed'(状态灯)
         #: 右键/快捷键"复制用例"的源文件(进程内剪贴板; 不走系统剪贴板, 避免路径泄露到别处)
@@ -793,6 +794,7 @@ class MainWindow(CaseFileMixin, QMainWindow):
         #   存"展开过的组"(而不是折叠的): 新出现的组天然不在里面 -> 默认折叠,
         #   正好也满足"默认收回 APP 组"。
         self._expanded_saved = self._load_expanded_groups()
+        self._group_order = self._load_group_order()
         # ★ 勾选态的**模型层**表示(路径集合)。不能只依赖 QListWidget 的 checkState:
         #   折叠组的用例行根本不生成, 每次重建列表都会把它们的勾选丢掉(用户实测:
         #   勾好用例 → 收起该组整理视图 → 点运行, 那些用例不会跑, 而折叠态下连
@@ -969,8 +971,13 @@ class MainWindow(CaseFileMixin, QMainWindow):
                     and extra.lower().endswith((".yaml", ".yml"))
                     and CASES_DIR.lower() not in os.path.abspath(extra).lower()):
                 infos.append((extra, "未分组", self._read_case_order(extra)))
-            infos.sort(key=lambda it: (it[1].lower(), it[2] is None, it[2] or 0,
-                                       os.path.basename(it[0])))
+            # 组顺序: 手动排序过的优先(组头 ↑↓ 保存), 其余按组名
+            rank = {str(g).lower(): i
+                    for i, g in enumerate(self._group_order or [])}
+            infos.sort(key=lambda it: (
+                rank.get(it[1].lower(), len(rank) + 1),
+                it[1].lower(), it[2] is None, it[2] or 0,
+                os.path.basename(it[0])))
             paths = [p for p, *_ in infos]
             groups = {p: g for p, g, _ in infos}
         else:
@@ -1027,7 +1034,8 @@ class MainWindow(CaseFileMixin, QMainWindow):
             item.setSizeHint(QSize(0, 26))   # 略高于文字行,箭头绘制/命中更从容
             state = self._case_states.get(path, "idle")
             item.setData(CASE_STATE_ROLE, state)
-            item.setIcon(lamp_icon(state))   # 灯在勾选框后、用例名前(icon 位,原生布局永不重叠)
+            # icon 位 = [启用/不启用] 状态块 + 状态灯(原生布局,不挡拖拽/选中)
+            item.setIcon(case_row_icon(path in checked, state))
             self.case_list.addItem(item)
         # ★ 空组目录(还没建任何用例)也显示组头,提示"暂无用例"(用户要求可见所有 APP 组)
         rendered = {g for g in groups.values()}
@@ -1057,6 +1065,7 @@ class MainWindow(CaseFileMixin, QMainWindow):
             if cur is not None and self.case_list.item(i).data(Qt.UserRole) == cur:
                 self.case_list.setCurrentRow(i)
                 break
+        self._update_all_btn()
 
     def on_precondition_failed(self, detail):
         """前置检查未通过(本轮已阻断):弹窗提醒 + 用例灯重置灰(未真正执行)"""
@@ -1276,7 +1285,7 @@ class MainWindow(CaseFileMixin, QMainWindow):
             if item.data(Qt.UserRole) == path:
                 state = self._case_states[path]
                 item.setData(CASE_STATE_ROLE, state)
-                item.setIcon(lamp_icon(state))
+                apply_case_icon(self.case_list, item, state)
                 break
 
     def _move_case(self, path, delta):
@@ -1423,7 +1432,11 @@ class MainWindow(CaseFileMixin, QMainWindow):
             item = self.case_list.item(i)
             p = item.data(Qt.UserRole)
             if p:
-                item.setCheckState(Qt.Checked if p in self._checked else Qt.Unchecked)
+                item.setCheckState(
+                    Qt.Checked if p in self._checked else Qt.Unchecked)
+                apply_case_icon(self.case_list, item,
+                                self._case_states.get(p, "idle"))
+        self._update_all_btn()
         return hit
 
     def _checked_case_paths(self):
@@ -1449,29 +1462,9 @@ class MainWindow(CaseFileMixin, QMainWindow):
             self._checked.add(path)
         else:
             self._checked.discard(path)
-
-    def on_select_all_cases(self):
-        """「全选」: **优先只勾选当前所选 APP 组**(用户要求), 并在状态栏说明范围"""
-        group = self._target_group_for_bulk_check()
-        n = self._set_cases_checked(Qt.Checked, scope_group=group)
-        if group:
-            self._set_status(f"已全选「{group}」的 {n} 条用例", self.status_label)
-        else:
-            self._set_status(f"已全选全部 {n} 条用例(未选中具体组)", self.status_label)
-
-    def on_clear_cases(self):
-        """「清空」: 与「全选」**同一范围语义** —— 优先只作用于当前所选 APP 组。
-
-        ★ 用户要求(2026-10-09): 清空也按组限定。原先是无差别清掉所有组的勾选 ——
-          想清掉某一组时会把别的组辛苦勾好的也一起清掉, 与"全选优先服务本组"
-          的语义也不对称。
-        """
-        group = self._target_group_for_bulk_check()
-        n = self._set_cases_checked(Qt.Unchecked, scope_group=group)
-        if group:
-            self._set_status(f"已清空「{group}」的 {n} 条勾选", self.status_label)
-        else:
-            self._set_status(f"已清空全部 {n} 条勾选(未选中具体组)", self.status_label)
+        apply_case_icon(self.case_list, item,
+                        self._case_states.get(path, "idle"))
+        self._update_all_btn()
 
     def _current_device_id(self):
         return self.device_combo.currentData()
@@ -1631,10 +1624,14 @@ class MainWindow(CaseFileMixin, QMainWindow):
         self.pre_menu.addSeparator()
         self.pre_actions = {}
         for i, item in enumerate(self.preconditions):
-            a = QAction(self._pre_label(item), self.pre_menu)
+            on = bool(item.get("enabled", True))
+            # Win11 原生勾选标记不可见: 文字前缀 + 绿/灰圆点图标表明状态
+            a = QAction(("启用 · " if on else "不启用 · ")
+                        + self._pre_label(item), self.pre_menu)
             a.setCheckable(True)
-            a.setChecked(bool(item.get("enabled", True)))
-            a.setToolTip("勾选=执行该前置条件; 需要改参数或增删请点下方「设置前置条件…」")
+            a.setChecked(on)
+            a.setIcon(state_dot_icon(on))
+            a.setToolTip("点击切换启用/不启用; 需要改参数或增删请点下方「设置前置条件…」")
             a.toggled.connect(lambda on, k=i: self._toggle_precondition(k, on))
             self.pre_menu.addAction(a)
             self.pre_actions[i] = a
@@ -1648,6 +1645,12 @@ class MainWindow(CaseFileMixin, QMainWindow):
                         # 界面显示与实际执行对不上
         if 0 <= idx < len(self.preconditions):
             self.preconditions[idx]["enabled"] = bool(on)
+            act = self.pre_actions.get(idx)
+            if act is not None:
+                item = self.preconditions[idx]
+                act.setText(("启用 · " if on else "不启用 · ")
+                            + self._pre_label(item))
+                act.setIcon(state_dot_icon(bool(on)))
             self._save_preconditions()
 
     def on_precondition_retry(self, detail):
@@ -2933,18 +2936,18 @@ class MainWindow(CaseFileMixin, QMainWindow):
 from gui.style import (
     CASE_STATE_COLORS, CASE_STATE_ROLE, _LAMP_SIZE, _ARROW_W, _FIELD_LABEL_W,
     _CHECK_MIN_H, make_lamp_pixmap, _LAMP_PIX, lamp_pixmap, lamp_icon,
+    CASE_CHIP_W, case_row_icon, state_dot_icon, _STATE_DOT,
     _safe_relpath, CATEGORY_COLORS, QUICK_ACTIONS, STYLESHEET, _ASSETS,
 )
 from gui.widgets import (
     ClickableLabel, ClickableFrame, FlowLayout, make_action_menu, NoWheelComboBox, WrappedCombo, WrappedLineEdit,
     _HistComboDelegate, _FitCombo, _FitListView, _HistCombo, CaseListWidget,
     CaseItemDelegate, mouse_xy, StaticCheckBox, CompactSpin, build_hint_row,
-    make_hint_label,
-)
+    make_hint_label, EnableButton, apply_case_icon)
 from gui.dialogs import (
     ImageViewDialog, StatusWordsDialog, PreconditionEditDialog,
     PreconditionsDialog, NewCaseDialog, TemplateCropDialog, _CropView, _to_qimage,
-    validate_template, BatteryMonitorDialog,
+    validate_template, BatteryMonitorDialog, CaseOrderDialog,
     apply_update_and_restart, prompt_ready_update, prompt_update,
     dismissed_update_version, remember_update_dismissed, _update_settings,
 )
@@ -2965,12 +2968,14 @@ __all__ = [
     "ImageViewDialog", "StatusWordsDialog", "PreconditionEditDialog",
     "PreconditionsDialog", "NewCaseDialog", "TemplateCropDialog", "_CropView",
     "_to_qimage", "validate_template", "BatteryMonitorDialog",
+    "CaseOrderDialog",
     "apply_update_and_restart", "prompt_ready_update", "prompt_update",
     "dismissed_update_version", "remember_update_dismissed", "_update_settings",
     "CASE_STATE_COLORS", "CASE_STATE_ROLE", "_LAMP_SIZE", "_ARROW_W",
     "_FIELD_LABEL_W", "_CHECK_MIN_H", "make_lamp_pixmap", "_LAMP_PIX",
     "lamp_pixmap", "lamp_icon", "_safe_relpath", "CATEGORY_COLORS",
-    "QUICK_ACTIONS", "STYLESHEET", "_ASSETS",
+    "QUICK_ACTIONS", "STYLESHEET", "_ASSETS", "CASE_CHIP_W",
+    "case_row_icon", "state_dot_icon", "_STATE_DOT", "EnableButton", "apply_case_icon",
     "ClickableLabel", "ClickableFrame", "FlowLayout", "make_action_menu", "WrappedCombo", "WrappedLineEdit",
     "_HistComboDelegate", "_FitCombo", "_FitListView",
     "_HistCombo", "CaseListWidget", "CaseItemDelegate", "mouse_xy",

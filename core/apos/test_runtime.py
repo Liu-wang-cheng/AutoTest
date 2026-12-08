@@ -113,9 +113,12 @@ def pick_shared_io(stream=None, mcu=None):
 
 
 def stream_fresh(st, max_age=None):
-    """推送通道是否新鲜(最近 max_age 秒内收到过推送)."""
+    """推送通道是否新鲜(最近 max_age 秒内收到过推送).
+
+    AP 上位机共存时本工具优先: 更短的新鲜度窗口, 尽早发现断流并重连。
+    """
     if max_age is None:
-        max_age = 28.0 if autopack_running() else 20.0
+        max_age = 15.0 if autopack_running() else 20.0
     if st is None or not getattr(st, "running", False):
         return False
     try:
@@ -128,7 +131,8 @@ def stream_fresh(st, max_age=None):
 def poke_stream(st, paths, state, interval=None):
     """在推流句柄上做一次轻量读, 保活订阅(厂商工具同款做法)."""
     if interval is None:
-        interval = 25.0 if autopack_running() else 20.0
+        # AP 共存时优先保活: 更频繁地续期, 不让 AP 把会话抢走
+        interval = 5.0 if autopack_running() else 20.0
     now = time.time()
     if now - state.get("last_poke", 0.0) < interval:
         return False
@@ -157,12 +161,12 @@ def start_preserve(st, ip, paths):
 
 
 def keepalive(st, state, log_fn, ip, paths):
-    """推送流看门狗: 断了重新 Init; AP 共存时退避更久."""
+    """推送流看门狗: 断了重新 Init; AP 共存时本工具优先抢回会话."""
     ap = autopack_running()
     if state.get("ap_mode") != ap:
         state["ap_mode"] = ap
         if ap:
-            log_fn("[推送] 检测到 AP 上位机，启用共存退避（降低重连频率）")
+            log_fn("[推送] 检测到 AP 上位机，本工具优先保活（加快重连）")
     now = time.time()
     poke_stream(st, paths, state)
     if now < state.get("next_try", 0.0):
@@ -170,8 +174,9 @@ def keepalive(st, state, log_fn, ip, paths):
     if st.running:
         last = st.last_event() or 0.0
         since = state.setdefault("since", now)
-        grace = 120 if ap else 90
-        fresh = 90 if ap else 60
+        # AP 共存时更早判定断流, 由本工具先重连
+        grace = 30 if ap else 90
+        fresh = 20 if ap else 60
         if not last or last < since:
             if now - since < grace:
                 return False
@@ -196,7 +201,7 @@ def keepalive(st, state, log_fn, ip, paths):
         # 续期发送失败: 继续走重建
     state["refresh_tries"] = 0
     state["last_restart"] = now
-    delays = (0.0, 5.0, 15.0) if ap else (0.0, 3.0, 5.0)
+    delays = (0.0, 1.0, 2.0) if ap else (0.0, 3.0, 5.0)
     for delay in delays:
         if delay:
             time.sleep(delay)
@@ -205,10 +210,27 @@ def keepalive(st, state, log_fn, ip, paths):
             state["since"] = time.time()
             log_fn("[推送] 数据流已重新订阅")
             return True
-    cooldown = 60 if ap else 30
+    cooldown = 5 if ap else 30
     state["next_try"] = time.time() + cooldown
     err = str(getattr(st, "last_error", "") or "")
     log_fn("[推送] 重连未成功%s，%d 秒后重试%s"
            % ((": " + err) if err else "", cooldown,
               "（AP 共存）" if ap else ""))
     return False
+
+
+def set_sweep_only(svc, log):
+    """测试开始前统一切仅扫模式(重定位/回充都必须, 用户 2026-12-07).
+
+    失败不阻塞测试, 只记录日志; 返回是否切换成功.
+    """
+    try:
+        ok = bool(svc.set_clean_mode("sweepOnly"))
+    except Exception as e:
+        log("[准备] 设置仅扫模式异常: %s" % e)
+        return False
+    if ok:
+        log("[准备] 清扫模式: 仅扫(sweepOnly)")
+    else:
+        log("[准备] 设置仅扫模式失败, 按机器人当前模式继续")
+    return ok

@@ -21,7 +21,7 @@ import time
 from datetime import datetime
 
 from core.apos.file_data import unwrap_file_data
-from core.apos.faults import (event_name, fault_event_from_log_line,
+from core.apos.faults import (event_name, iter_fault_events,
                               read_remote_fault_events)
 from core.apos.status import (CHARGING_STATUSES, CLEAN_STATUSES,
                               status_label as _status_label,
@@ -1622,7 +1622,7 @@ def run_endurance(ip, mode="sweepOnly", fan_level=4, water_level=0,
                 if ok:
                     applied[ch] = plan[ch]
             ok_all = all(oks.values())
-            names = {"mode": "模式", "fan": "吸力", "water": "水量"}
+            names = {"mode": "清扫模式", "fan": "吸力", "water": "水量"}
             desc = " ".join("%s=%s" % (names[ch], plan[ch])
                             for ch in ("mode", "fan", "water") if ch in plan)
             # 只有本次下发了吸力才打印当前转速; 单独下发水量/模式时转速无关
@@ -1828,7 +1828,8 @@ def run_endurance(ip, mode="sweepOnly", fan_level=4, water_level=0,
 
             # 从 7809 调试日志记录全程挡位/出水数据
             if mcu is not None:
-                for _t, line in mcu.log_since(last_mcu_ts):
+                batch = list(mcu.log_since(last_mcu_ts))
+                for _t, line in batch:
                     # 回洗拖布信号：任务中回洗/回洗拖布相关事件（不同固件叫法
                     # 可能是 go_back_mop_after_clean / back_wash / wash_mop…）
                     low = line.lower()
@@ -1871,20 +1872,6 @@ def run_endurance(ip, mode="sweepOnly", fan_level=4, water_level=0,
                             or "relocation time out" in line
                             or "Relocation---------" in line):
                         reloc_active = False
-                    # 故障事件：同一事件 5 秒内只记一次（一条故障会打多行日志）
-                    ev = fault_event_from_log_line(line)
-                    if ev:
-                        items = result["faults"]
-                        if not (items and items[-1]["event"] == ev
-                                and now - items[-1]["ts"] < 5):
-                            try:
-                                cn = event_name(ev) or ev
-                            except Exception:
-                                cn = ev
-                            items.append({"ts": ts, "event": ev, "name": cn,
-                                          "status": status,
-                                          "detail": line.strip()[:200]})
-                            event("故障事件", ev)
                     m = re.search(r"SetFanLevel:\s*(\d+)", line)
                     if m:
                         val = int(m.group(1))
@@ -2049,6 +2036,20 @@ def run_endurance(ip, mode="sweepOnly", fan_level=4, water_level=0,
                         if "Water pump closed" in line:
                             water_on = False
                         continue
+                # 故障事件统一提取(公共方法); 同一事件 5 秒内只记一次
+                for ev, f_line in iter_fault_events(
+                        [ln for _t, ln in batch]):
+                    items = result["faults"]
+                    if not (items and items[-1]["event"] == ev
+                            and now - items[-1]["ts"] < 5):
+                        try:
+                            cn = event_name(ev) or ev
+                        except Exception:
+                            cn = ev
+                        items.append({"ts": now, "event": ev, "name": cn,
+                                      "status": status,
+                                      "detail": f_line.strip()[:200]})
+                        event("故障事件", ev)
                 last_mcu_ts = now
 
             if t0 is not None and cleaning and fan_obs is not None \

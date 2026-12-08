@@ -14,6 +14,8 @@ PRD 各项目内容/格式都可能不同，所以不在代码里写死映射，
 import json
 import re
 
+from core.file_guard import check_file_readable
+
 DEFAULT_TIMEOUT = 180
 MAX_PRD_CHARS = 90000
 #: 标记为 1M 上下文的模型: PRD 可以放得更宽
@@ -27,13 +29,15 @@ BUILTIN_CLAUDE_MODEL = "claude-sonnet-4.6"
 
 
 def is_1m_model(model):
-    """模型名里带 1m 标记(如 xxx-1m / xxx_1m / 1m-context) → 1M 上下文。"""
+    """模型名里带 1m 标记(如 xxx-1m / xxx_1m / 1m-context / xxx[1m]) → 1M。"""
     s = str(model or "").strip().lower()
-    return bool(re.search(r"(?:^|[-_/ .])1m(?:$|[-_/ .])", s))
+    # 方括号/圆括号也算分隔符: 中转站常见 "deepseek-v4-flash[1m]" 这种命名
+    return bool(re.search(r"(?:^|[-_/ .\[\]()])1m(?:$|[-_/ .\[\]()])", s))
 
 
 
 def _read_xlsx(path):
+    check_file_readable(path, "PRD")
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=True)
     lines = []
@@ -48,6 +52,7 @@ def _read_xlsx(path):
 
 
 def _read_docx(path):
+    check_file_readable(path, "PRD")
     import docx
     doc = docx.Document(path)
     lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
@@ -67,6 +72,7 @@ def _read_pdf(path):
 
 def extract_text(path, max_chars=MAX_PRD_CHARS):
     """把 PRD 文件读成纯文本；不支持的格式或空文档抛 ValueError。"""
+    check_file_readable(path, "PRD")
     low = str(path).lower()
     if low.endswith((".xlsx", ".xlsm")):
         text = _read_xlsx(path)
@@ -162,6 +168,7 @@ def _row_reason(struck, texts):
 
 
 def _voice_rows_from_xlsx(path):
+    check_file_readable(path, "PRD")
     import openpyxl
     wb = openpyxl.load_workbook(path)
     ws = wb["主机语音定义"] if "主机语音定义" in wb.sheetnames else None
@@ -192,6 +199,7 @@ def _voice_rows_from_xlsx(path):
 
 def _voice_rows_generic(path):
     """按表头找语音表: 含「语音序号/语音编号」的表格(支持合并分类列)."""
+    check_file_readable(path, "PRD")
     import openpyxl
     # ★ 需要读字体判断划线取消, 不能用 read_only(values_only)
     wb = openpyxl.load_workbook(path, data_only=True)
@@ -321,6 +329,7 @@ def _voice_rows_generic(path):
 
 
 def _voice_rows_from_docx(path):
+    check_file_readable(path, "PRD")
     import docx
     doc = docx.Document(path)
     rows = []

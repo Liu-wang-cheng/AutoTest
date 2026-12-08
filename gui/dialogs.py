@@ -10,15 +10,17 @@ import numpy as np
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFormLayout,
-                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                                QListWidget, QListWidgetItem, QMenu,
                                 QMessageBox, QPlainTextEdit, QPushButton,
                                 QScrollArea, QSpinBox, QTableWidget,
-                                QTableWidgetItem, QVBoxLayout, QWidget)
+                                QVBoxLayout, QWidget)
 from core import vision
 from core.logger import get_logger
 from gui.step_card import _StepsEditor
 from gui.style import STYLESHEET
-from gui.widgets import _FitCombo, mouse_xy, CompactSpin, StaticCheckBox, NoWheelComboBox
+from gui.widgets import (_FitCombo, mouse_xy, CompactSpin, EnableButton,
+                         StaticCheckBox, NoWheelComboBox)
 
 log = get_logger()
 
@@ -471,16 +473,25 @@ class PreconditionsDialog(QDialog):
         super().done(result)
 
     def _render(self):
-        # ★ 第一列用「表格原生 checkState」而非 setCellWidget(QCheckBox):
-        #   cellWidget 会随单元格重绘被反复绘制 → 勾选时闪烁(用户实测多次)。
+        # ★ 第一列用「启用 / 不启用」按钮(用户 2026-12-08):
+        #   Win11 原生勾选标记不可见; 右侧仍显示前置条件文字。
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         for i, item in enumerate(self.items):
             self.table.insertRow(i)
-            it = QTableWidgetItem(self._label(item))
-            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked if item.get("enabled", True) else Qt.Unchecked)
-            self.table.setItem(i, 0, it)
+            host = QWidget()
+            hl = QHBoxLayout(host)
+            hl.setContentsMargins(4, 0, 4, 0)
+            hl.setSpacing(8)
+            btn = EnableButton()
+            btn.setChecked(bool(item.get("enabled", True)))
+            btn.toggled.connect(
+                lambda on=False, k=i: self._on_row_enabled(k, on))
+            hl.addWidget(btn)
+            label = QLabel(self._label(item))
+            label.setWordWrap(False)
+            hl.addWidget(label, 1)
+            self.table.setCellWidget(i, 0, host)
             # ★ 顺序调整(用户要求可手动调整): 左右并排的 ↑↓, 列表顺序=执行顺序
             order = QWidget()
             oh = QHBoxLayout(order)
@@ -509,23 +520,25 @@ class PreconditionsDialog(QDialog):
             self.table.setCellWidget(i, 3, db)
         self.table.blockSignals(False)
 
-    def _on_item_changed(self, item):
-        """原生勾选变化 → 同步到 items"""
-        if item is None or item.column() != 0:
-            return
-        r = item.row()
-        if 0 <= r < len(self.items):
-            self.items[r]["enabled"] = (item.checkState() == Qt.Checked)
-
-    def _toggle(self, idx, on):
-        """(兼容入口)设置某项启用状态, 并同步表格原生勾选"""
+    def _on_row_enabled(self, idx, on):
+        """启用按钮切换 → 同步到 items"""
         if 0 <= idx < len(self.items):
             self.items[idx]["enabled"] = bool(on)
-            it = self.table.item(idx, 0)
-            if it is not None:
-                self.table.blockSignals(True)
-                it.setCheckState(Qt.Checked if on else Qt.Unchecked)
-                self.table.blockSignals(False)
+
+    def _on_item_changed(self, item):
+        """(兼容)表格 item 变化; 启用状态已改由按钮维护。"""
+        return
+
+    def _toggle(self, idx, on):
+        """(兼容入口)设置某项启用状态, 并同步第一列按钮"""
+        if 0 <= idx < len(self.items):
+            self.items[idx]["enabled"] = bool(on)
+            host = self.table.cellWidget(idx, 0)
+            btn = host.findChild(EnableButton) if host is not None else None
+            if btn is not None:
+                btn.blockSignals(True)
+                btn.setChecked(bool(on))
+                btn.blockSignals(False)
 
     def _edit(self, idx):
         dlg = PreconditionEditDialog(self.items[idx], self,
@@ -1188,3 +1201,64 @@ def prompt_update(win, result, manual):
         # 「稍后再说」/直接关窗都算放弃本次提示: 记住版本, 不再重复打扰
         remember_update_dismissed(version)
     return True
+
+
+class CaseOrderDialog(QDialog):
+    """用例列表手动排序窗口（只作用于用例列表，不涉及用例步骤）。
+
+    用户 2026-12-08: 点击列表头「排序」→ 只显示当前选中用例组的用例，
+    可拖动或点「上移/下移」调整执行顺序，确定后写回 case_order。
+    """
+
+    def __init__(self, items, parent=None, title="用例排序"):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setStyleSheet(STYLESHEET)
+        self.resize(420, 520)
+        v = QVBoxLayout(self)
+        tip = QLabel("拖动或点「上移 / 下移」调整顺序；只作用于当前选中的用例组。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#64748b;font-size:12px;")
+        v.addWidget(tip)
+        self.listw = QListWidget()
+        self.listw.setDragDropMode(QAbstractItemView.InternalMove)
+        self.listw.setDefaultDropAction(Qt.MoveAction)
+        self.listw.setSelectionMode(QAbstractItemView.SingleSelection)
+        for key, label in items or []:
+            it = QListWidgetItem(str(label))
+            it.setData(Qt.UserRole, key)
+            self.listw.addItem(it)
+        v.addWidget(self.listw, 1)
+        row = QHBoxLayout()
+        up = QPushButton("上移")
+        down = QPushButton("下移")
+        up.clicked.connect(lambda: self._move(-1))
+        down.clicked.connect(lambda: self._move(1))
+        row.addWidget(up)
+        row.addWidget(down)
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        ok = QPushButton("确定")
+        for b in (cancel, ok):
+            b.setAutoDefault(False)
+            b.setDefault(False)
+        cancel.clicked.connect(self.reject)
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        v.addLayout(row)
+        if self.listw.count():
+            self.listw.setCurrentRow(0)
+
+    def _move(self, delta):
+        r = self.listw.currentRow()
+        j = r + delta
+        if r < 0 or not (0 <= j < self.listw.count()):
+            return
+        it = self.listw.takeItem(r)
+        self.listw.insertItem(j, it)
+        self.listw.setCurrentRow(j)
+
+    def ordered_keys(self):
+        return [self.listw.item(i).data(Qt.UserRole)
+                for i in range(self.listw.count())]

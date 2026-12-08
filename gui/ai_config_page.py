@@ -9,11 +9,11 @@ import os
 import time
 
 from PySide6.QtCore import QSettings, QThread, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
-                               QFileDialog, QFormLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QPushButton,
-                               QSpinBox, QTabWidget, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog,
+                               QFormLayout, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QPushButton, QSpinBox, QTabWidget,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from core.apos import ai_prd, faults, prd_memory, seed_review
 from gui.ai_review import AiReviewWorker
@@ -98,18 +98,13 @@ class AiConfigPage(QWidget):
             "推理模型会先消耗大量 reasoning；太小会被截断(表现为解析失败)")
         form.addRow("最大输出 tokens", self.max_tokens_spin)
 
-        one_m = QHBoxLayout()
-        self.one_m_check = QCheckBox("1M 上下文")
-        self.one_m_check.setToolTip(
-            "模型支持 1M 上下文时勾选：PRD 长度上限从 9 万字符放大到 90 万")
-        self.one_m_check.setChecked(bool(self.settings.value(
-            "ai/prd_model_1m", False, type=bool)))
-        one_m.addWidget(self.one_m_check)
+        # 上下文长度按模型名自动识别(用户 2026-12-08): 不再让用户手动勾选
         self.model_hint = QLabel("")
         self.model_hint.setStyleSheet("color:#94a3b8;font-size:11px;")
-        one_m.addWidget(self.model_hint)
-        one_m.addStretch(1)
-        form.addRow("", one_m)
+        self.model_hint.setToolTip(
+            "模型名带 1m 标记时自动按 1M 上下文(90 万字符)解析, 否则按 9 万;"
+            "由硬件/服务端实际能力为准")
+        form.addRow("上下文", self.model_hint)
 
         v.addLayout(form)
 
@@ -133,8 +128,7 @@ class AiConfigPage(QWidget):
         v.addWidget(self.status)
         v.addStretch(1)
         self.model_combo.activated.connect(self._model_selected)
-        self.model_hint.setText(
-            "已识别 1M 上下文" if self.one_m_check.isChecked() else "")
+        self._model_selected()      # 按已保存的模型名初始化提示
         root.addWidget(self.tabs)
         self.tabs.addTab(ai_tab, "AI 设置")
         self.tabs.addTab(self._build_library_tab(), "学习库")
@@ -392,11 +386,9 @@ class AiConfigPage(QWidget):
     def _model_selected(self, *_):
         model = self._current_model()
         is_1m = ai_prd.is_1m_model(model)
-        if model:
-            self.one_m_check.setChecked(is_1m)
         self.model_hint.setText(
-            "已识别 1M 上下文" if is_1m else
-            ("非 1M 模型：PRD 过长会被截断" if model else ""))
+            "已自动启用 1M 上下文（PRD 上限 90 万字符）" if is_1m else
+            ("未带 1M 标记：按 9 万字符上限" if model else ""))
 
     def fetch_models(self):
         base = self.url_edit.text().strip()
@@ -440,7 +432,6 @@ class AiConfigPage(QWidget):
             "base_url": self.url_edit.text().strip(),
             "api_key": self.key_edit.text().strip(),
             "model": self._current_model(),
-            "model_1m": self.one_m_check.isChecked(),
             "max_tokens": self.max_tokens_spin.value(),
         }
 
@@ -449,7 +440,6 @@ class AiConfigPage(QWidget):
         self.settings.setValue("ai/prd_base_url", vals["base_url"])
         self.settings.setValue("ai/prd_api_key", vals["api_key"])
         self.settings.setValue("ai/prd_model", vals["model"])
-        self.settings.setValue("ai/prd_model_1m", vals["model_1m"])
         self.settings.setValue("ai/prd_max_tokens", vals["max_tokens"])
         self.status.setText("已保存，可回到「灯显语音测试」解析 PRD")
         self.status.setStyleSheet("color:#16a34a;font-size:12px;")

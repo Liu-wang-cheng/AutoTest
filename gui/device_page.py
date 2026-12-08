@@ -12,12 +12,13 @@ import time
 import yaml
 
 from PySide6.QtCore import (QEvent, QPoint, QRect, QSettings, QSize,
-                            QThread, QTimer, Signal, Qt)
+                            QThread, QTimer, QUrl, Signal, Qt)
 from PySide6.QtGui import (QAbstractTextDocumentLayout, QColor,
-                           QKeySequence, QPalette, QPen, QShortcut,
-                           QTextCursor, QTextDocument, QTextOption)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
-                                QComboBox, QCompleter, QDialog,
+                           QDesktopServices, QKeySequence, QPalette, QPen,
+                           QShortcut, QTextCursor, QTextDocument,
+                           QTextOption)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox,
+                                QCompleter, QDialog,
                                 QDialogButtonBox, QFileDialog, QFormLayout,
                                 QFrame, QHBoxLayout, QHeaderView, QLabel,
                                 QLineEdit, QListWidget, QListWidgetItem, QMenu,
@@ -39,7 +40,8 @@ from core.logger import get_logger
 from gui.ai_review import AiReviewWorker
 from gui.curve_view import CurveView
 from gui.sdk_setup import ensure_sdk
-from gui.widgets import FlowLayout, NoWheelComboBox, WrappedCombo
+from gui.widgets import (EnableButton, FlowLayout, NoWheelComboBox,
+                         WrappedCombo)
 
 log = get_logger()
 
@@ -880,7 +882,7 @@ class DevicePage(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._rebuild_table)
         bar.addWidget(self.search, 1)
-        self.only_changed = QCheckBox("只看变化")
+        self.only_changed = EnableButton("只看变化")
         self.only_changed.toggled.connect(self._rebuild_table)
         bar.addWidget(self.only_changed)
         self.interval_combo = NoWheelComboBox()
@@ -1105,9 +1107,11 @@ class DevicePage(QWidget):
             "依次触发清单里的事件并自动对照；常用故障框里输入关键字可只跑匹配项")
         self.fault_batch_btn.clicked.connect(self._toggle_batch)
         act_row.addWidget(self.fault_batch_btn)
-        self.fault_report_btn = QPushButton("导出测试报告…")
-        self.fault_report_btn.setEnabled(False)
-        self.fault_report_btn.clicked.connect(self._export_fault_report)
+        # 报告每轮自动生成, 按钮只负责打开目录(用户 2026-12-08)
+        self.fault_report_btn = QPushButton("打开测试报告目录")
+        self.fault_report_btn.setToolTip(
+            "批量测试结束后报告会自动写入该目录, 点击直接打开")
+        self.fault_report_btn.clicked.connect(self._open_fault_report_dir)
         act_row.addWidget(self.fault_report_btn)
         self.fault_save_cfg_btn = QPushButton("保存配置…")
         self.fault_save_cfg_btn.setToolTip("把解析事件/语音/灯显/故障码保存为 YAML")
@@ -1351,7 +1355,8 @@ class DevicePage(QWidget):
         self._prd_path = path
         self._show_file_hint(self.fault_prd_label, path)
         self.settings.setValue("apos/prd_path", path)
-        self._load_hs4_project(path)
+        # 用户主动选文件时把加载失败(尤其是企业加密文件)直接显示出来
+        self._load_hs4_project(path, quiet=False)
 
     def _open_ai_settings(self):
         """跳到顶部「AI 配置」页(用户 2026-11-12: 配置独立成页)。"""
@@ -1364,13 +1369,15 @@ class DevicePage(QWidget):
         return True
 
     def _ai_config(self):
-        one_m = bool(self.settings.value("ai/prd_model_1m", False, type=bool))
+        model = str(self.settings.value("ai/prd_model", "") or "")
+        # 上下文长度按模型名自动识别(用户 2026-12-08): 带 1m 标记才用 1M 上限
         return {
             "base_url": str(self.settings.value("ai/prd_base_url", "") or "")
             or ai_prd.DEFAULT_BASE_URL,
             "api_key": str(self.settings.value("ai/prd_api_key", "") or ""),
-            "model": str(self.settings.value("ai/prd_model", "") or ""),
-            "max_chars": (ai_prd.MAX_PRD_CHARS_1M if one_m
+            "model": model,
+            "max_chars": (ai_prd.MAX_PRD_CHARS_1M
+                          if ai_prd.is_1m_model(model)
                           else ai_prd.MAX_PRD_CHARS),
             "max_tokens": int(self.settings.value(
                 "ai/prd_max_tokens", ai_prd.DEFAULT_MAX_TOKENS,
@@ -4978,6 +4985,23 @@ class DevicePage(QWidget):
         return sorted(picked.values(),
                       key=lambda r: str(r.get("time") or ""))
 
+    def _open_fault_report_dir(self):
+        """打开灯显语音测试报告目录(报告每轮自动生成, 不再手动导出)."""
+        from core.driver import BASE_DIR, REPORT_SUBDIRS
+        d = os.path.join(BASE_DIR, "reports", REPORT_SUBDIRS["fault"])
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            pass
+        if not os.path.isdir(d):
+            self.fault_status.setText(f"报告目录不存在：{d}")
+            self.fault_status.setStyleSheet(
+                "color:#dc2626;font-size:12px;")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+        self.fault_status.setText(f"已打开测试报告目录：{d}")
+        self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")
+
     def _export_fault_report(self):
         rows = self._report_rows()
         if not rows:
@@ -5160,7 +5184,6 @@ class DevicePage(QWidget):
         # 新一批必须清掉上一批结果, 否则报告混入旧设备/旧 PRD 的记录
         self._fault_rows = []
         self._fault_report_started = ""
-        self.fault_report_btn.setEnabled(False)
         self._batch = {"items": items, "idx": 0, "stop": False}
         self._fault_log_reset()
         self._fault_log_line(
@@ -5212,7 +5235,6 @@ class DevicePage(QWidget):
             self.runningChanged.emit(False)
             rows = self._report_rows()
             self.fault_batch_btn.setText("批量测试")
-            self.fault_report_btn.setEnabled(bool(rows))
             self.fault_status.setText(
                 f"批量测试结束：本次报告共 {len(rows)} 个事件结果")
             self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")

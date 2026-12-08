@@ -636,6 +636,52 @@ class UploadStream:
                 log.debug(f"[上传流] native 服务调用失败 {func_id}: {e}")
                 return {}
 
+    def carrier_set_speed(self, line_speed, angular_speed,
+                          line_acc=0, angular_acc=0):
+        """直接写 `/Carrier/SetSpeed` 事件(AP SDK `Carrier.SetSpeed` 同款).
+
+        与 CarrierSpeed 的定时命令不同, 这是持续速度, 直到再写 0 才停;
+        适合闭环小角度转向。
+        """
+        return self.send_binpack_event("/Carrier/SetSpeed", {
+            "LineSpeed": int(line_speed),
+            "LineAcc": int(line_acc),
+            "AngularSpeed": int(angular_speed),
+            "AngularAcc": int(angular_acc),
+        })
+
+    def carrier_speed(self, line_speed, angular_speed, duration_ms,
+                      timeout_ms=3000):
+        """直接写 `/Carrier/CarrierSpeed`(AP SDK 同款遥控底盘).
+
+        结构来自 AP `APOSSDKHelp.Carrier.CarrierSpeed`:
+          root["/Carrier/CarrierSpeed"]["data"] =
+              {LineSpeed:int, AngularSpeed:int, duration:int}
+        单位与 AP 遥控页一致: LineSpeed mm/s, AngularSpeed mrad/s,
+        duration ms。不需要先进遥控任务。
+        """
+        if not self.running:
+            return -1
+        with self._life:
+            if not self.running:
+                return -1
+            client, bp = self._api
+            try:
+                with self._api_lock:
+                    data = bp.Init()
+                    bp.SetInt32(data, b"LineSpeed", int(line_speed))
+                    bp.SetInt32(data, b"AngularSpeed", int(angular_speed))
+                    bp.SetInt32(data, b"duration", int(duration_ms))
+                    node = bp.Init()
+                    bp.SetObject(node, b"data", data)
+                    root = bp.Init()
+                    bp.SetObject(root, b"/Carrier/CarrierSpeed", node)
+                return int(client.AposSdkWrite(self._handle, root,
+                                               int(timeout_ms)))
+            except Exception as e:
+                log.debug(f"[上传流] 写 CarrierSpeed 失败: {e}")
+                return -1
+
     def write_props(self, items, timeout_ms=3000):
         """批量写属性（`AposSdkWrite` + BinPack 树）。
 

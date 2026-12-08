@@ -109,6 +109,27 @@ def fault_event_from_log_line(line):
     return ""
 
 
+def iter_fault_events(lines):
+    """逐行产出 (故障事件名, 原始日志行), 供需要日志明细的调用方使用."""
+    for line in lines or []:
+        ev = fault_event_from_log_line(line)
+        if ev:
+            yield ev, line
+
+
+def fault_events_in_lines(lines):
+    """从一批 7809 日志行里提取故障事件名(去重、保持出现顺序)。
+
+    重定位/回充/续航/循环清扫都要从调试流里找故障事件, 统一走这里,
+    避免各自维护一份逐行匹配循环。
+    """
+    out = []
+    for ev, _line in iter_fault_events(lines):
+        if ev not in out:
+            out.append(ev)
+    return out
+
+
 def read_remote_fault_events(ip, timeout=6):
     """SSH 读取机器人 shm 事件日志里的故障事件名。
 

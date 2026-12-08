@@ -12,10 +12,12 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QComboBox,
                                 QFrame, QHBoxLayout, QLabel, QLayout, QListView,
                                 QListWidget, QMenu, QSizePolicy, QSpacerItem,
                                 QSpinBox, QStyle, QStyleOptionViewItem,
-                                QStyledItemDelegate, QTextEdit, QWidget)
+                                QStyledItemDelegate, QTextEdit, QToolButton,
+                                QWidget)
 from core.logger import get_logger
 from gui import schema
-from gui.style import _ARROW_W
+from gui.style import (CASE_CHIP_W, CASE_STATE_ROLE, _ARROW_W,
+                       case_row_icon)
 
 log = get_logger()
 
@@ -413,6 +415,55 @@ def make_action_menu(parent, on_pick):
     return menu
 
 
+class EnableButton(QToolButton):
+    """启用/不启用 状态按钮, 替代原生 QCheckBox。
+
+    ★ 为什么(用户 2026-12-08): Windows 11 默认的 Qt `windows11` 样式下,
+      原生勾选框的勾被画成白色/透明(Qt 6.11 + 全局 QSS 可复现), 用户看不到
+      是否勾选。改成可切换按钮: 启用=绿色, 不启用=灰色。
+    · 外观与用例步骤头部的「启用/停用」按钮一致(用户要求): 绿字浅绿底 /
+      灰字浅灰底, 紧凑高度;
+    · 保留 QCheckBox 的常用接口(isChecked/setChecked/toggled/blockSignals),
+      调用方基本不用改;
+    · 按钮文字同时带选项名和状态, 如「只看变化：启用」（用户要求显示文字）。
+    """
+
+    _ON_QSS = (
+        "QToolButton { color:#16a34a; background:#f0fdf4;"
+        " border:1px solid #bbf7d0; border-radius:4px;"
+        " padding:0 8px; font-size:11px; }")
+    _OFF_QSS = (
+        "QToolButton { color:#94a3b8; background:#f8fafc;"
+        " border:1px solid #e2e8f0; border-radius:4px;"
+        " padding:0 8px; font-size:11px; }")
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._base_text = str(text or "")
+        self.setCheckable(True)
+        self.setFixedHeight(22)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.toggled.connect(self._refresh)
+        self._refresh(False)
+
+    def set_label(self, text):
+        """换选项名(状态不变)。"""
+        self._base_text = str(text or "")
+        self._refresh(self.isChecked())
+
+    def setChecked(self, checked):
+        # blockSignals 时会吞掉 toggled, 这里显式刷新文字/颜色
+        super().setChecked(bool(checked))
+        self._refresh(self.isChecked())
+
+    def _refresh(self, checked):
+        state = "启用" if checked else "不启用"
+        self.setText(f"{self._base_text}：{state}"
+                     if self._base_text else state)
+        self.setStyleSheet(self._ON_QSS if checked else self._OFF_QSS)
+
+
 class StaticCheckBox(QAbstractButton):
     """**全工具统一**的自绘勾选框: 指示器与文字在一次 paintEvent 里整块画完。
 
@@ -769,12 +820,29 @@ class CaseListWidget(QListWidget):
     def mousePressEvent(self, event):
         # 箭头命中:直接执行移动,不进基类(避免同时改选中)
         if event.button() == Qt.LeftButton and getattr(self, "_owner", None):
-            row, delta = self.itemDelegate().arrow_hit(mouse_xy(event))
+            pos = mouse_xy(event)
+            row, delta = self.itemDelegate().arrow_hit(pos)
             if row is not None:
                 item = self.item(row)
                 if item is not None:
                     self.setCurrentRow(row)
-                    self._owner._move_case(item.data(Qt.UserRole), delta)
+                    # arrow_hit 只认组头: ↑↓ 移动的是用例组顺序
+                    self._owner._move_group(
+                        item.data(CASE_STATE_ROLE), delta)
+                    event.accept()
+                    return
+            # ★ 行首「启用/不启用」状态块(用户 2026-12-08): 点击切换勾选。
+            #   Win11 原生勾选标记不可见, 状态块由 delegate 画在 icon 位;
+            #   这里拦下该区域, 避免同时触发原生指示器造成双切换。
+            idx = self.indexAt(pos)
+            if idx.isValid():
+                item = self.item(idx.row())
+                if (item is not None and item.data(Qt.UserRole)
+                        and 0 <= pos.x() <= CASE_CHIP_W + 26):
+                    checked = item.checkState() == Qt.Checked
+                    self.setCurrentRow(idx.row())
+                    item.setCheckState(
+                        Qt.Unchecked if checked else Qt.Checked)
                     event.accept()
                     return
         super().mousePressEvent(event)
@@ -787,6 +855,18 @@ class CaseListWidget(QListWidget):
         # ★ 必须延迟到下一拍:dropEvent 内同步 clear() 重建列表会弄坏 Qt
         #   拖拽循环的内部状态(表现为只能拖一次,之后再拖无反应)
         QTimer.singleShot(0, self.moved.emit)
+
+
+def apply_case_icon(case_list, item, state):
+    """刷新用例行首[启用/不启用]块+状态灯。
+
+    ★ setIcon 也会触发 itemChanged; 这里屏蔽信号, 否则与勾选槽互相递归。
+    """
+    case_list.blockSignals(True)
+    try:
+        item.setIcon(case_row_icon(item.checkState() == Qt.Checked, state))
+    finally:
+        case_list.blockSignals(False)
 
 
 class CaseItemDelegate(QStyledItemDelegate):
@@ -804,6 +884,12 @@ class CaseItemDelegate(QStyledItemDelegate):
         option = QStyleOptionViewItem(option)
         option.state &= ~QStyle.State_HasFocus
         super().paint(painter, option, index)   # 原生:勾选框 + icon(灯) + 用例名
+        # ★ 只有用例组头保留 ↑↓(移动组顺序, 用户 2026-12-08);
+        #   用例行改为在「排序」窗口里手动排序, 行尾箭头去掉。
+        is_group = (index.data(Qt.UserRole) is None
+                    and bool(index.data(CASE_STATE_ROLE)))
+        if not is_group:
+            return
         rect = option.rect
         painter.save()
         f = painter.font()
@@ -820,13 +906,17 @@ class CaseItemDelegate(QStyledItemDelegate):
         painter.restore()
 
     def arrow_hit(self, pos):
-        """pos(视口坐标)落在哪个箭头上 → (row, ±1);未命中 → (None, 0)"""
+        """pos(视口坐标)落在哪个**组头**箭头上 → (row, ±1);未命中 → (None, 0)"""
         view = self._view
         idx = view.indexAt(pos)
         row = idx.row() if idx.isValid() else -1
         if row < 0:
             return None, 0
-        rect = view.visualItemRect(view.item(row))
+        item = view.item(row)
+        if (item is None or item.data(Qt.UserRole) is not None
+                or not item.data(CASE_STATE_ROLE)):
+            return None, 0
+        rect = view.visualItemRect(item)
         if pos.x() < rect.right() - _ARROW_W:
             return None, 0
         mid = rect.right() - _ARROW_W // 2

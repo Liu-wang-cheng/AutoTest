@@ -6,6 +6,7 @@
   · 回充成功后把活动地图恢复成测试开始时那张图。
 """
 import json
+import math
 
 import core.recharge as recharge
 
@@ -28,6 +29,12 @@ class FakeStream:
         if path == "/MapData/GetMapInfo":
             return {"data": {"Mapinfo": {"mapID": self.current}}}
         return {}
+
+    def send_binpack_event(self, event_id, params=None):
+        self.events.append(("binpack", event_id, params or {}))
+        if event_id == "/MapData/DeleteMap":
+            self.current = ""
+        return 0
 
     def post_event(self, topic, event, payload=None):
         self.events.append((topic, event, payload or {}))
@@ -226,11 +233,11 @@ def test_target_xy_applies_offset_inward_and_pullback():
     grid = bytearray([1]) * (50 * 50)
     md = {"width": 50, "height": 50, "resolution": 0.1,
           "x_min": 0.0, "y_min": 0.0, "grid": bytes(grid), "areas": {}}
-    base = {"X": 1.0, "Y": 1.0, "Phi": 0.0}
+    base = {"X": 1.0, "Y": 2.0, "Phi": 0.0}
     xy, back, raw = recharge.target_xy(md, base, 90, 1.0)
-    assert xy == (2.2, 1.0) and back == 0.0 and raw == (2.2, 1.0)
+    assert xy == (2.10, 2.0) and back == 0.0 and raw == (2.10, 2.0)
     xy, back, raw = recharge.target_xy(md, base, 180, 1.0)
-    assert abs(xy[0] - 1.2) < 1e-9 and abs(xy[1] - 2.2) < 1e-9
+    assert abs(xy[0] - 1.0) < 1e-9 and abs(xy[1] - 0.90) < 1e-9
     assert back == 0.0
     for row in range(50):
         for col in range(30, 50):
@@ -245,16 +252,151 @@ def test_point_geometry_uses_90_as_front():
     x, y = recharge.point_xy(base, 90, 1.0)
     assert abs(x - 2.0) < 1e-9 and abs(y - 2.0) < 1e-9
     x, y = recharge.point_xy(base, 180, 1.0)
-    assert abs(x - 1.0) < 1e-9 and abs(y - 3.0) < 1e-9
-    x, y = recharge.point_xy(base, 0, 1.0)
     assert abs(x - 1.0) < 1e-9 and abs(y - 1.0) < 1e-9
+    x, y = recharge.point_xy(base, 0, 1.0)
+    assert abs(x - 1.0) < 1e-9 and abs(y - 3.0) < 1e-9
+
+
+def test_send_find_charger_retries_until_stream_ready():
+    class Svc:
+        def __init__(self):
+            self.calls = 0
+
+        def start_find_charger(self):
+            self.calls += 1
+            return self.calls >= 3
+
+    svc = Svc()
+    logs = []
+    sent, stopped = recharge.send_find_charger_with_retry(
+        svc, logs.append, retries=3, gap_s=0)
+    assert sent and not stopped and svc.calls == 3
+    assert any("第 2/3 次" in line for line in logs)
+    assert any("等待上传流恢复" in line for line in logs)
+
+
+def test_send_find_charger_reports_failure_after_retries():
+    class Svc:
+        def start_find_charger(self):
+            return False
+
+    sent, stopped = recharge.send_find_charger_with_retry(
+        Svc(), lambda _m: None, retries=2, gap_s=0)
+    assert not sent and not stopped
+
+
+def test_send_find_charger_stops_on_user_stop():
+    import threading
+    ev = threading.Event()
+    ev.set()
+
+    class Svc:
+        def start_find_charger(self):
+            raise AssertionError("用户已停止, 不应再下发")
+
+    sent, stopped = recharge.send_find_charger_with_retry(
+        Svc(), lambda _m: None, stopped=ev, retries=3, gap_s=0)
+    assert not sent and stopped
+
+
+def test_orientation_phi_front_left_right():
+    base = {"X": 0.0, "Y": 0.0}
+    target = (1.0, 0.0)          # 基站位于目标点正西 -> 车头朝东(0°)
+    assert abs(recharge.orientation_phi(base, target, 0.0)) < 1e-9
+    assert abs(recharge.orientation_phi(base, target, 90.0)
+               - math.pi / 2) < 1e-9
+    assert abs(recharge.orientation_phi(base, target, -90.0)
+               + math.pi / 2) < 1e-9
+    # 基站位于目标点正东 -> 车头朝西(pi), 左转回到 -pi/2
+    base2 = {"X": 1.0, "Y": 0.0}
+    assert abs(abs(recharge.orientation_phi(base2, (0.0, 0.0), 0.0))
+               - math.pi) < 1e-9
+    assert abs(recharge.orientation_phi(base2, (0.0, 0.0), 90.0)
+               + math.pi / 2) < 1e-9
+
+
+def test_remote_ctrl_speed_payload():
+    class St:
+        def __init__(self):
+            self.calls = []
+
+        def carrier_speed(self, line_speed, angular_speed, duration_ms):
+            self.calls.append((line_speed, angular_speed, duration_ms))
+            return 0
+
+    st = St()
+    assert recharge.remote_ctrl_speed(st, 0, 1500, 150)
+    assert st.calls == [(0, 1500, 150)]
+
+
+def test_turn_to_heading_change_speed_and_stop(monkeypatch):
+    """转向走 task_manager change_speed, 按整段 duration 旋转."""
+    monkeypatch.setattr(recharge, "_sleep", lambda s, stopped: True)
+
+    rate_scale = (recharge.REMOTE_TURN_RATE_RAD_S
+                  / (recharge.REMOTE_TURN_W_MRAD_S / 1000.0))
+
+    class St:
+        def __init__(self):
+            self.phi = 0.0
+            self.events = []
+
+        def call_service(self, path, params=None, timeout_ms=0):
+            if path == "/MapData/GetSlamPose":
+                return {"rc": 0, "data": {"Result": True, "X": 0.0,
+                                          "Y": 0.0, "Phi": self.phi}}
+            return {"rc": 0, "data": {}}
+
+        def post_event(self, topic, event, payload=None):
+            p = dict(payload or {})
+            self.events.append((topic, event, p))
+            self.phi += (float(p.get("speed_w", 0)) / 1000.0
+                         * float(p.get("duration", 0)) / 1000.0
+                         * rate_scale)
+            return 0
+
+    st = St()
+    target = math.pi / 2
+    assert recharge.turn_to_heading(st, target, None, None)
+    assert abs(st.phi - target) <= recharge.REMOTE_TURN_TOL_RAD * 2
+    assert st.events and all(e[1] == "change_speed" for e in st.events)
+    assert st.events[-1][2]["speed_w"] == 0
+    assert st.events[-1][2]["duration"] <= 1
+
+
+def test_turn_to_heading_stale_pose_one_chunk(monkeypatch):
+    """位姿不刷新时不重复下发同一段旋转(避免原地多转一圈)."""
+    monkeypatch.setattr(recharge, "_sleep", lambda s, stopped: True)
+
+    class St:
+        def __init__(self):
+            self.events = []
+
+        def call_service(self, path, params=None, timeout_ms=0):
+            return {"rc": 0, "data": {"Result": True, "X": 0.0,
+                                      "Y": 0.0, "Phi": 0.0}}
+
+        def post_event(self, topic, event, payload=None):
+            self.events.append((topic, event, dict(payload or {})))
+            return 0
+
+    st = St()
+    assert recharge.turn_to_heading(st, 1.0, None, None)
+    rotating = [e for e in st.events if e[2].get("speed_w")]
+    assert len(rotating) == 1
+
+    # 小角度同样不能把旧位姿当“已刷新”而重复下发
+    st2 = St()
+    assert recharge.turn_to_heading(st2, math.radians(10.0), None, None)
+    rotating2 = [e for e in st2.events if e[2].get("speed_w")]
+    assert len(rotating2) == 1
 
 
 def test_write_recharge_report(tmp_path):
     result = {"ip": "1.2.3.4", "start_time": "2026-12-02 10:00:00",
               "cases": [{"index": 1, "angle": 90, "dist": 1.0,
                          "orient": "前", "nav": "通过", "result": "通过",
-                         "seconds": 12.3, "colli_dir": "", "colli_cnt": 0,
+                         "seconds": 12.3, "arrive_dist": 2.16, "colli_dir": "", "colli_cnt": 0,
                          "reason": ""}]}
     path = recharge._write_recharge_report(result, str(tmp_path),
                                           lambda _m: None)
@@ -262,7 +404,24 @@ def test_write_recharge_report(tmp_path):
     from openpyxl import load_workbook
     wb = load_workbook(path)
     assert wb.sheetnames == ["汇总", "点位明细"]
+    ws = wb["点位明细"]
+    headers = [c.value for c in ws[1]]
+    idx = headers.index("距基站(m)") + 1
+    assert ws.cell(2, idx).value == 2.16
+    # 距基站固定 2 位小数显示(1.00 不显示成 1)
+    assert ws.cell(2, idx).number_format == "0.00"
     assert (tmp_path / "result.json").is_file()
+
+
+def test_ceil_2_carry_no_rounding():
+    """到点距离保留 2 位, 进一法: 有尾数就进位, 不是四舍五入."""
+    assert recharge.ceil_2(0.994) == 1.0
+    assert recharge.ceil_2(0.989) == 0.99
+    assert recharge.ceil_2(0.985) == 0.99
+    assert recharge.ceil_2(1.982) == 1.99
+    assert recharge.ceil_2(2.16) == 2.16
+    assert recharge.ceil_2(2.0) == 2.0
+    assert recharge.ceil_2(None) is None
 
 
 def test_wait_explore_map_waits_for_build_then_return(monkeypatch):
@@ -333,6 +492,8 @@ def test_startup_failure_does_not_write_report(monkeypatch, tmp_path):
         recharge, "open_test_io",
         lambda *a, **k: (st, None, False, False))
     monkeypatch.setattr(recharge, "close_test_io", lambda *a, **k: None)
+    # 假 IP 不要真去 SSH 备份/恢复地图
+    monkeypatch.setattr(recharge, "_ssh_ok", lambda *a, **k: False)
     monkeypatch.setattr(recharge, "_read_pose", lambda _st: {})
     monkeypatch.setattr(recharge, "wait_base_pose", lambda *a, **k: {})
     out = tmp_path / "out"
@@ -437,7 +598,7 @@ def test_upload_dedicated_map_deletes_current_first(monkeypatch):
     mid = recharge.upload_dedicated_map(st, object(), logs.append)
     assert mid == "200"
     kinds = [ev[1] for ev in st.events]
-    assert kinds.index("delete_map") < kinds.index("upload_bkmap")
+    assert kinds.index("/MapData/DeleteMap") < kinds.index("upload_bkmap")
     assert any("已从备份恢复专用图" in line for line in logs)
 
 
@@ -473,8 +634,8 @@ def test_recharge_page_updates_row_on_worker_state():
     page = RechargePage(device=None)
     from PySide6.QtWidgets import QHeaderView
     hdr = page.table.horizontalHeader()
-    assert hdr.sectionResizeMode(9) == QHeaderView.Stretch
-    assert hdr.sectionResizeMode(8) == QHeaderView.ResizeToContents
+    assert hdr.sectionResizeMode(8) == QHeaderView.Stretch
+    assert hdr.sectionResizeMode(7) == QHeaderView.ResizeToContents
     assert page.table.columnWidth(3) == 64
     assert page.table.columnWidth(4) == 88
     assert not hasattr(page, "build_map_chk"), "测试前建图改为默认, 不再有勾选框"
@@ -538,8 +699,54 @@ def test_upload_dedicated_map_fails_when_map_stays_zero(monkeypatch):
     logs = []
     mid = recharge.upload_dedicated_map(_EventSt(), object(), logs.append)
     assert mid == ""
-    assert seen["evict"] == 1
+    # 3 轮重建上传流重试, 每轮都会尝试腾一次槽位
+    assert seen["evict"] == 3
     assert any("失败" in line for line in logs)
+
+
+def test_backup_original_map_copies_to_original_dir(monkeypatch):
+    """测试前把活动地图备份到独立目录(收尾恢复用)."""
+    cmds = []
+
+    def fake_ssh(ip, cmd, *a, **k):
+        cmds.append(cmd)
+        # 第二个候选 /userdata/store/maps/5.bkmap 可用
+        return "/userdata/store/maps/5.bkmap" in cmd
+
+    monkeypatch.setattr(recharge, "_ssh_ok", fake_ssh)
+    logs = []
+    path = recharge.backup_original_map("1.2.3.4", "5", logs.append)
+    assert path == "/userdata/autotest/original_map/5.bkmap"
+    assert any("已备份测试前地图" in line for line in logs)
+    assert cmds
+
+
+def test_restore_original_map_uploads_backup(monkeypatch):
+    """收尾 upload_bkmap 加载回测试前地图."""
+    state = {"cur": "7"}
+
+    class St:
+        def __init__(self):
+            self.events = []
+
+        def post_event(self, topic, event, payload=None):
+            self.events.append((topic, event, payload or {}))
+            state["cur"] = "5"      # 上传后活动图变回原图
+            return 0
+
+    monkeypatch.setattr(recharge, "_ssh_ok", lambda *a, **k: True)
+    monkeypatch.setattr(recharge, "active_map_id", lambda st: state["cur"])
+    monkeypatch.setattr(recharge, "_sleep", lambda *a, **k: True)
+    monkeypatch.setattr(recharge, "_wait_idle", lambda *a, **k: True)
+    monkeypatch.setattr(recharge, "invalidate_shared_map", lambda: None)
+    st = St()
+    logs = []
+    assert recharge.restore_original_map(
+        st, "1.2.3.4", "5",
+        "/userdata/autotest/original_map/5.bkmap", logs.append)
+    assert st.events[0][1] == "upload_bkmap"
+    assert st.events[0][2]["bkmap_path"].endswith("5.bkmap")
+    assert any("已加载回测试前地图" in line for line in logs)
 
 
 def test_recharge_worker_marks_user_stopped(monkeypatch):
@@ -589,8 +796,8 @@ def test_dedicated_asset_is_valid_bkmap():
     names = tf.getnames()
     root = [n for n in names if n.endswith("map_record.json")][0].rsplit("/", 1)[0]
     meta = json.loads(tf.extractfile(root + "/map_record.json").read())
-    assert meta["map_id"] == 1796282026
-    assert meta["width"] == 74 and meta["height"] == 101
+    assert meta["map_id"] == 1796614215
+    assert meta["width"] == 75 and meta["height"] == 112
     assert tf.extractfile(root + "/map_record.map").read()
 
 
@@ -703,3 +910,86 @@ def test_ensure_dedicated_map_falls_back_when_asset_upload_fails(monkeypatch):
                                         logs.append)
     assert got == "/data/dedicated.bkmap"
     assert any("从当前设备地图导出" in line for line in logs)
+
+
+def test_set_sweep_only_switches_before_test():
+    from core.apos.test_runtime import set_sweep_only
+
+    class Svc:
+        def __init__(self):
+            self.mode = None
+
+        def set_clean_mode(self, mode):
+            self.mode = mode
+            return True
+
+    svc = Svc()
+    logs = []
+    assert set_sweep_only(svc, logs.append) is True
+    assert svc.mode == "sweepOnly"
+    assert any("仅扫" in line for line in logs)
+
+
+def test_set_sweep_only_failure_does_not_raise():
+    from core.apos.test_runtime import set_sweep_only
+
+    class Svc:
+        def set_clean_mode(self, mode):
+            raise RuntimeError("boom")
+
+    logs = []
+    assert set_sweep_only(Svc(), logs.append) is False
+    assert any("异常" in line for line in logs)
+
+
+def test_dist_to_base_supports_tuple_and_dict():
+    base = {"X": 0.0, "Y": 0.0}
+    assert abs(recharge.dist_to_base((3.0, 4.0), base) - 5.0) < 1e-9
+    assert abs(recharge.dist_to_base({"X": 3.0, "Y": -4.0}, base) - 5.0) < 1e-9
+    assert recharge.dist_to_base(None, base) is None
+
+
+def test_upload_dedicated_map_accepts_same_id_after_delete(monkeypatch):
+    """专用图与当前图同 ID: 删图确认后重载同一 ID 是有效的."""
+    _upload_env(monkeypatch, ["1796614215", "0", "1796614215"])
+    mid = recharge.upload_dedicated_map(_EventSt(), object(), lambda _m: None)
+    assert mid == "1796614215"
+
+
+def test_delete_current_map_uses_mapdata_event():
+    """删图走 AP 同款 /MapData/DeleteMap."""
+    st = FakeStream(mapid="5")
+    logs = []
+    assert recharge._delete_current_map(st, logs.append)
+    assert ("binpack", "/MapData/DeleteMap",
+            {"JsonParam": "{}"}) in st.events
+    assert st.current == ""
+
+
+def test_delete_current_map_deletes_store_when_ip_given(monkeypatch):
+    st = FakeStream(mapid="5")
+    seen = {}
+    monkeypatch.setattr(
+        recharge, "delete_stored_map",
+        lambda ip, mid, log: seen.update(ip=ip, mid=mid) or True)
+    assert recharge._delete_current_map(st, lambda _m: None, ip="1.2.3.4")
+    assert seen == {"ip": "1.2.3.4", "mid": "5"}
+
+
+def test_delete_stored_map_backs_up_and_removes(monkeypatch):
+    cmds = []
+
+    class O:
+        def read(self):
+            return b"DELETED\n"
+
+    class C:
+        def exec_command(self, cmd, timeout=20):
+            cmds.append(cmd)
+            return None, O(), None
+
+    monkeypatch.setattr(recharge, "_ssh_get", lambda ip: C())
+    logs = []
+    assert recharge.delete_stored_map("1.2.3.4", "123", logs.append)
+    assert "rm -rf /userdata/store/maps/123" in cmds[0]
+    assert "cp -f /userdata/store/maps/123.bkmap" in cmds[0]

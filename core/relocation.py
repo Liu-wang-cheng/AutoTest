@@ -33,7 +33,8 @@ import time
 from datetime import datetime
 
 from core.apos.charger_zone import charger_mm as _charger_mm
-from core.apos.faults import event_name, read_remote_fault_events
+from core.apos.faults import (event_name, fault_events_in_lines,
+                              read_remote_fault_events)
 from core.apos.map_data import (MAP_TAR_PATH, active_map_id, get_map_id,
                                 invalidate_shared_map, map_info, maps_info,
                                 maps_info_path, parse_map_tar, read_active_map)
@@ -49,7 +50,7 @@ from core.apos.service import ParamService
 from core.apos.status import (CLEAN_STATUSES, IDLE_STATUSES,
                               status_label as _status_label)
 from core.apos.stream import UploadStream
-from core.apos.test_runtime import status as _status
+from core.apos.test_runtime import set_sweep_only, status as _status
 from core.driver import (BASE_DIR, REPORT_SUBDIRS, test_log_path,
                          unique_path)
 from core.endurance import _abs_out_dir, _fmt_duration, _now
@@ -833,15 +834,8 @@ def _pose_usable(pose):
 
 
 
-def _fault_events_in(lines):
-    """从设备日志里找出故障事件名(中文名走 faults.EVENT_NAMES)。"""
-    from core.apos.faults import fault_event_from_log_line
-    out = []
-    for line in lines or ():
-        ev = fault_event_from_log_line(line)
-        if ev and ev not in out:
-            out.append(ev)
-    return out
+#: 兼容旧名字: 故障事件提取统一走 core.apos.faults.fault_events_in_lines
+_fault_events_in = fault_events_in_lines
 
 
 def _map_fingerprint(map_data):
@@ -936,11 +930,29 @@ def _record_map_state(st, row, mapid):
 
 
 def _restore_original_map(st, svc, mapid, bkmap, stopped, log):
-    """当前活动地图不是原图时, 停任务并重新加载原图; 返回是否做了恢复。"""
-    cur = _active_map_id(st)
-    if not cur or cur == str(mapid):
+    """当前活动地图不是原图(含地图丢失为空)时, 重载原图; 返回是否做了恢复。
+
+    ★ 只在**点位开始前**调用, 不会在导航途中被定位临时地图误触发。
+    ★ 活动地图为空(GetMapInfo 读不到)时也恢复; 先做 3 次去抖, 避免
+      瞬时读取失败就把正常地图重新加载一遍。
+    """
+    mapid = str(mapid or "").strip()
+    if not mapid:
         return False
-    log("[地图] 当前地图为 %s, 不是原图 %s, 重新加载原图…" % (cur, mapid))
+    cur = _active_map_id(st)
+    if not cur:
+        for _ in range(3):
+            time.sleep(0.5)
+            cur = _active_map_id(st)
+            if cur:
+                break
+    if str(cur) == mapid:
+        return False
+    if not cur:
+        log("[地图] 活动地图丢失(空), 重新加载原图 %s…" % mapid)
+    else:
+        log("[地图] 当前地图为 %s, 不是原图 %s, 重新加载原图…"
+            % (cur, mapid))
     _stop_clean_idle(st, svc, 20.0, stopped)
     _load_map(st, bkmap, mapid, log)
     _wait_idle(st, 10.0, stopped)
@@ -1140,9 +1152,42 @@ def _delete_current_map(st, log):
     return False
 
 
+#: 测试前原图的独立备份目录(与回充测试共用, store 里的图被删也能恢复)
+ORIGINAL_MAP_DIR = "/userdata/autotest/original_map"
+
+
+def _backup_original_map(ip, mapid, bkmap, log):
+    """测试开始前把当前原图备份到独立目录, 返回备份路径(失败返回 "")."""
+    mapid = str(mapid or "").strip()
+    if not mapid:
+        return ""
+    dst = "%s/%s.bkmap" % (ORIGINAL_MAP_DIR, mapid)
+    srcs = [p for p in (
+        bkmap,
+        "/userdata/store/maps/%s/map/%s.bkmap" % (mapid, mapid),
+        "/userdata/store/maps/%s.bkmap" % mapid,
+        "%s/%s.bkmap" % (ORIGINAL_MAP_DIR, mapid),
+    ) if p]
+    for src in srcs:
+        cmd = ("mkdir -p %s && cp -f %s %s.tmp && "
+               "tar -tzf %s.tmp 2>/dev/null | grep -q 'map.segmentmap' && "
+               "mv %s.tmp %s && echo OK"
+               % (ORIGINAL_MAP_DIR, src, dst, dst, dst, dst))
+        if "OK" in _ssh_run(ip, cmd):
+            log("[准备] 已备份测试前地图: mapID=%s → %s" % (mapid, dst))
+            return dst
+    log("[准备] 测试前地图备份失败: mapID=%s" % mapid)
+    return ""
+
+
 def _load_map(st, path, mapid, log):
-    """加载 bkmap 并校验 mapID; 失败时退回旧的 store 路径再试一次。"""
-    candidates = [path, "/userdata/store/maps/%s.bkmap" % mapid]
+    """加载 bkmap 并校验 mapID; 失败时退回 store/测试前备份再试。"""
+    candidates = [
+        path,
+        "/userdata/store/maps/%s.bkmap" % mapid,
+        # 测试前备份: store 里的图被删/损坏时的兜底(用户 2026-12-08)
+        "%s/%s.bkmap" % (ORIGINAL_MAP_DIR, mapid),
+    ]
     for cand in candidates:
         if not cand:
             continue
@@ -1274,13 +1319,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
     _prepare_test_start(st, svc, _log, _stopped)
 
     # 重定位测试统一用“仅扫模式”启动清扫(用户 2026-12-01)
-    try:
-        if svc.set_clean_mode("sweepOnly"):
-            _log("[准备] 清扫模式: 仅扫(sweepOnly)")
-        else:
-            _log("[准备] 设置仅扫模式失败, 按机器人当前模式继续")
-    except Exception as e:
-        _log("[准备] 设置仅扫模式异常: %s" % e)
+    set_sweep_only(svc, _log)
 
     # 设备信息(报告要写 SN/固件版本; 读不到不影响测试)
     try:
@@ -1384,6 +1423,10 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                         for it in (_maps_info(st).get("maps") or [])}
         _log("[准备] 地图 %sx%s, mapID=%s, 保存 bkmap=%s"
              % (map_data.get("width"), map_data.get("height"), mapid, bkmap))
+        # ★ 测试前备份原图: store 里的图中途被删/损坏时收尾/每点开始能恢复
+        original_bkmap = _backup_original_map(ip, mapid, bkmap, _log)
+        if original_bkmap:
+            result["original_bkmap"] = original_bkmap
         # 报告要用地图画点位图: 开测时就把地图快照存进报告目录
         if _save_map_snapshot(base, map_data, mapid):
             _log("[准备] 地图快照已保存(报告点位图用)")
@@ -1529,7 +1572,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                 _swap_point(idx, row, need_cleanup=False)
                 continue
 
-            # ── 1) 导航(定点区域清扫), 连续 nav_retries 次失败 -> 跳过 ──
+            # ── 1) 导航(划区清扫), 连续 nav_retries 次失败 -> 跳过 ──
             arrived = False
             failed_nav = ""
             unreachable = False
@@ -1552,7 +1595,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                 back_charge = False
                 # 不再单独下发下桩/转空闲: 直接下发划区清扫, 机器人会自动
                 # 下桩并导航到目标点(与回充测试一致, 用户 2026-12-04)
-                # 导航方式: 定点区域清扫, 不用 move_target
+                # 导航方式: 划区清扫(小区域 area clean), 不用 move_target
                 failed_nav = ""
                 loc_fail_event = False
                 last_log_ts = time.time()
@@ -1626,10 +1669,28 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                                     pass
                             # 继续观察, 不结束本次导航
                         else:
-                            failed_nav = ("机器人报错(%s)"
-                                          % _status_label(status))
-                            # 只有状态没解析到具名事件时也要留故障记录
-                            # (倾斜等故障偶尔只在状态里出现, 用户 2026-12-04)
+                            # 故障持续 10s 未恢复: 带具体事件名结束本次导航,
+                            # 并计入"连续3次故障"(用户 2026-12-08: 一直换点没用)
+                            specific = [e for e in attempt_faults
+                                        if e != "work_status_error"]
+                            if not specific:
+                                specific = [e for e in row.get("robot_errors")
+                                            or [] if e != "work_status_error"]
+                            names = []
+                            for e in specific:
+                                n = event_name(e) or e
+                                if e and n not in names:
+                                    names.append(n)
+                            if names:
+                                failed_nav = ("机器人故障(%s)"
+                                              % "、".join(names))
+                            else:
+                                failed_nav = ("机器人故障(状态异常, "
+                                              "未解析到具体事件)")
+                            # 只有状态没解析到具名事件时也要留故障记录;
+                            # attempt_faults 为空时补标记, 保证 3 次故障计数生效
+                            if not attempt_faults:
+                                attempt_faults.append("work_status_error")
                             if "work_status_error" not in row["robot_errors"]:
                                 row["robot_errors"].append("work_status_error")
                                 details = row.setdefault("fault_details", [])
@@ -1640,6 +1701,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                                         "name": "机器人故障(状态)"})
                                     _log("[故障] 记录: 机器人故障(状态)"
                                          "(work_status_error)")
+                            return failed_nav
                     elif status in ("work_status_explore_map",
                                     "work_status_build_map"):
                         # 建图判定条件(用户 2026-11-30): 建图状态 + 地图ID已变
@@ -1667,7 +1729,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                             failed_nav = "机器人回充"
                     return failed_nav
 
-                _log("[点 %d] 导航第 %d 次: 定点区域清扫 → (%d, %d)mm"
+                _log("[点 %d] 导航第 %d 次: 划区清扫 → (%d, %d)mm"
                      % (idx + 1, attempt, tx, ty))
                 # 公共小区域划区清扫导航: move_area 到达事件 + 位姿精度;
                 # 重定位自己处理失败后的停机/回充, 这里不清空区域信息
@@ -1692,7 +1754,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                 if not arrived and not failed_nav:
                     # 已取消导航超时; 无原因返回只可能是被外部中止
                     failed_nav = "导航未完成"
-                if not arrived and failed_nav == "区域清扫任务下发失败":
+                if not arrived and failed_nav == "划区清扫任务下发失败":
                     # 下发全失败一般是 APOS 会话失效(长跑后偶发),
                     # 重连后重试, 否则后面所有点都会失败
                     if _restart_stream():
@@ -1703,7 +1765,8 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                 if attempt_faults:
                     from core.apos import faults as _faults
                     names = "、".join(
-                        "%s(%s)" % (_faults.EVENT_NAMES.get(e, e), e)
+                        "机器人故障(状态)" if e == "work_status_error"
+                        else "%s(%s)" % (_faults.EVENT_NAMES.get(e, e), e)
                         for e in attempt_faults)
                     fault_streak += 1
                     _log("[故障] 连续第 %d 次触发: %s"
@@ -1733,7 +1796,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                 except Exception:
                     pass
                 if arrived:
-                    # 导航本身就是定点区域清扫, 到点后清扫已在进行, 直接进入
+                    # 导航本身就是划区清扫, 到点后清扫已在进行, 直接进入
                     # “等 zigzag → 清扫 10 秒 → 保存/重载地图”的后续流程
                     break
                 if _status(st) not in ("work_status_back_charge",
@@ -2111,7 +2174,7 @@ def run_relocation_test(ip, count=POINT_COUNT, pose_tol=POSE_TOL_M,
                                 pending_node_done = False
                         if area_node_done and not area_node_logged:
                             area_node_logged = True
-                            _log("[点 %d] 已回到目标区域清扫(move_area 完成)"
+                            _log("[点 %d] 已回到目标划区清扫区域(move_area 完成)"
                                  % (idx + 1))
                         if "clean_cannot_arrive" in low:
                             # 临时地图阶段的不可达不采纳(它是在临时图里

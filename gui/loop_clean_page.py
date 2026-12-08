@@ -15,8 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication,
                                QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox,
                                QPlainTextEdit, QPushButton, QSpinBox,
-                               QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QTableWidget, QVBoxLayout, QWidget)
 
 from core.apos.status import status_label as _status_label
 from core.apos.test_runtime import pick_shared_io
@@ -24,12 +23,12 @@ from core.driver import BASE_DIR, REPORT_SUBDIRS
 from core.endurance import _acquire_lock, _release_lock
 from core.loop_clean import (parse_area_ids, parse_point, parse_zones,
                              run_loop_clean)
-from gui.area_cell import (AreaCell, MapCacheMixin,
-                           point_text,
+from gui.area_cell import (AreaCell, MapCacheMixin, NO_MAP_MESSAGE,
+                           map_error_text, point_text,
                            rooms_text as _rooms_text,
                            show_zones as _show_zones)
 from gui.map_picker import MapSelectorDialog
-from gui.widgets import NoWheelComboBox
+from gui.widgets import EnableButton, NoWheelComboBox
 
 MODE_ITEMS = (
     ("仅扫", "sweepOnly"),
@@ -115,7 +114,6 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         self.device = device
         self.worker = None
         self._result_dir = ""
-        self._select_all_next = True
         self._auto_ip = ""          # 自动填入的默认 IP(用户手动改过就不再跟随)
         self._init_map_cache()      # 地图连接后预取, 点击“选择清扫区域”直接复用
         self.settings = settings
@@ -201,13 +199,13 @@ class LoopCleanPage(MapCacheMixin, QWidget):
 
         combo_bar = QHBoxLayout()
         combo_bar.addWidget(QLabel("测试组合"))
-        self.all_btn = QPushButton("全选")
+        self.all_btn = QPushButton("全部启用")
         self.all_btn.setObjectName("chipBtn")
         self.all_btn.clicked.connect(self._toggle_select)
         add_btn = QPushButton("添加组合")
         add_btn.setObjectName("chipBtn")
         add_btn.clicked.connect(lambda: self._add_row())
-        del_btn = QPushButton("删除勾选")
+        del_btn = QPushButton("删除启用项")
         del_btn.setObjectName("chipBtn")
         del_btn.clicked.connect(self._delete_selected)
         reset_btn = QPushButton("恢复默认")
@@ -222,17 +220,18 @@ class LoopCleanPage(MapCacheMixin, QWidget):
 
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
-            ["启用", "清扫类型", "模式", "吸力", "水量", "清扫区域"])
+            ["启用", "清扫类型", "清扫模式", "吸力", "水量", "清扫区域"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         h = self.table.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(0, QHeaderView.Fixed)
         h.setSectionResizeMode(1, QHeaderView.Fixed)
         h.setSectionResizeMode(2, QHeaderView.Fixed)
         h.setSectionResizeMode(3, QHeaderView.Fixed)
         h.setSectionResizeMode(4, QHeaderView.Fixed)
         h.setSectionResizeMode(5, QHeaderView.Stretch)
+        self.table.setColumnWidth(0, 76)
         self.table.setColumnWidth(1, 130)
         self.table.setColumnWidth(2, 170)
         self.table.setColumnWidth(3, 90)
@@ -310,9 +309,7 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         self.table.setRowCount(0)
         for mode, fan, water in self.LOOP_DEFAULT_COMBOS:
             self._add_row(mode, fan, water, checked=False)
-        self._select_all_next = True
-        if hasattr(self, "all_btn"):
-            self.all_btn.setText("全选")
+        self._update_all_btn()
         self._save_settings()
 
     def _add_row(self, mode="sweepOnly", fan=4, water=0, checked=False,
@@ -321,13 +318,17 @@ class LoopCleanPage(MapCacheMixin, QWidget):
             clean_type = "point"
         r = self.table.rowCount()
         self.table.insertRow(r)
-        # ★ 原生 item 勾选(与自动化用例列表同一效果/同一 Qt 管线):
-        #   不塞 QCheckBox 控件, 避免行内控件与选中高亮层交替重绘导致闪动。
-        item = QTableWidgetItem()
-        item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable
-                      | Qt.ItemIsUserCheckable)
-        item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
-        self.table.setItem(r, 0, item)
+        # ★ 启用列用状态按钮(用户 2026-12-08): Win11 原生勾选标记不可见,
+        #   改绿/灰「启用 / 不启用」按钮; 同时保留原“勾选=启用”的语义。
+        btn = EnableButton()
+        btn.setChecked(bool(checked))
+        btn.toggled.connect(lambda *_: self._on_row_enabled())
+        host = QWidget()
+        hb = QHBoxLayout(host)
+        hb.setContentsMargins(4, 0, 4, 0)
+        hb.addWidget(btn)
+        hb.addStretch(1)
+        self.table.setCellWidget(r, 0, host)
         type_combo = NoWheelComboBox()
         for label, value in self.CLEAN_TYPES:
             type_combo.addItem(label, value)
@@ -414,14 +415,32 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         combo.setCurrentIndex(max(0, idx))
         return combo
 
+    def _enable_btn(self, row):
+        host = self.table.cellWidget(row, 0)
+        return host.findChild(EnableButton) if host is not None else None
+
     def _row_checked(self, row):
-        item = self.table.item(row, 0)
-        return bool(item is not None and item.checkState() == Qt.Checked)
+        btn = self._enable_btn(row)
+        return bool(btn is not None and btn.isChecked())
 
     def _set_row_checked(self, row, checked):
-        item = self.table.item(row, 0)
-        if item is not None:
-            item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        btn = self._enable_btn(row)
+        if btn is not None:
+            btn.setChecked(bool(checked))
+
+    def _all_enabled(self):
+        rows = self.table.rowCount()
+        return rows > 0 and all(self._row_checked(r) for r in range(rows))
+
+    def _update_all_btn(self):
+        if not hasattr(self, "all_btn"):
+            return
+        self.all_btn.setText("全部取消"
+                             if self._all_enabled() else "全部启用")
+
+    def _on_row_enabled(self):
+        self._update_all_btn()
+        self._save_settings()
 
     def _area_edit(self, row):
         cell = self.table.cellWidget(row, 5)
@@ -512,11 +531,11 @@ class LoopCleanPage(MapCacheMixin, QWidget):
 
         def _fail(msg):
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(
-                self, "读取地图失败",
-                "无法读取机器人地图：%s。地图优先走 APOS 读取，失败时会"
-                "回退 SSH(22 端口)；两条通道都读不到时请确认 APOS 连接正常、"
-                "机器人 22 端口可连，或重启机器人后再试。" % msg)
+            title, text = map_error_text(msg)
+            if title == NO_MAP_MESSAGE:
+                QMessageBox.information(self, title, text)
+            else:
+                QMessageBox.warning(self, title, text)
 
         # 非阻塞: 没缓存时后台读, 读完自动弹地图选择框(界面不再假死)
         self.request_map(ip, _open, _fail)
@@ -599,9 +618,7 @@ class LoopCleanPage(MapCacheMixin, QWidget):
                               area_ids=str(row.get("area_ids") or ""),
                               zones=row.get("zones"),
                               point=row.get("point"))
-            self._select_all_next = True
-            if hasattr(self, "all_btn"):
-                self.all_btn.setText("全选")
+            self._update_all_btn()
         for key, spin in (("loop/clean_battery", self.low_spin),
                           ("loop/recharge_battery", self.target_spin),
                           ("loop/max_rounds", self.rounds_spin),
@@ -633,22 +650,12 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         return out
 
     def _toggle_select(self):
-        if self._select_all_next:
-            self._check_all()
-            self.all_btn.setText("反选")
-        else:
-            self._invert_checks()
-            self.all_btn.setText("全选")
-        self._select_all_next = not self._select_all_next
+        """全部启用 / 全部取消: 按当前状态对全部行取反。"""
+        target = not self._all_enabled()
+        for r in range(self.table.rowCount()):
+            self._set_row_checked(r, target)
+        self._update_all_btn()
         self._save_settings()
-
-    def _check_all(self):
-        for r in range(self.table.rowCount()):
-            self._set_row_checked(r, True)
-
-    def _invert_checks(self):
-        for r in range(self.table.rowCount()):
-            self._set_row_checked(r, not self._row_checked(r))
 
     def _delete_selected(self):
         """删除**勾选**的组合, 删除前确认(用户 2026-11-27)。"""

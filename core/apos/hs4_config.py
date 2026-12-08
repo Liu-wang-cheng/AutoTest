@@ -20,6 +20,8 @@ import os
 import re
 import time
 
+from core.file_guard import check_file_readable
+
 #: 缺项状态（不算失败）
 STATUS_UNCOVERED = "清单未覆盖"
 STATUS_OK = "通过"
@@ -126,6 +128,7 @@ def led_scene_for(project, text):
 
 def load_project(path):
     """解析项目清单 xlsx → dict；失败抛异常，调用方提示。"""
+    check_file_readable(path, "项目清单")
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=True)
     out = {"path": str(path), "voices": {}, "leds": [], "led_scenes": [],

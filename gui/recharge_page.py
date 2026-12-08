@@ -130,6 +130,8 @@ class RechargeMapView(QWidget):
         self.update()
 
     def _point_xy(self, angle, dist, ox, oy, scale, wall_inset=0.0):
+        # 基站画在顶部、机器人朝下(房间内), 机器人左侧=画面右侧:
+        # 所以 0° 在右、180° 在左, 与 0=基站左侧 / 180=基站右侧一致
         rad = math.radians(angle)
         y = oy + math.sin(rad) * dist * scale
         if angle in (0, 180):
@@ -1011,10 +1013,10 @@ class RechargePage(QWidget):
         t_title.setStyleSheet(
             "color:#2563eb;font-weight:bold;font-size:13px;")
         tl.addWidget(t_title)
-        self.table = QTableWidget(0, 10)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
             ["#", "点位", "朝向", "导航", "回充结果", "用时(s)",
-             "碰撞方向", "碰撞次数", "故障", "失败原因"])
+             "碰撞次数", "故障", "失败原因"])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -1041,8 +1043,7 @@ class RechargePage(QWidget):
         hdr.setSectionResizeMode(5, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(6, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(7, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(8, QHeaderView.ResizeToContents)
-        hdr.setSectionResizeMode(9, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(8, QHeaderView.Stretch)
         self.table.setMinimumHeight(120)
         tl.addWidget(self.table, 1)
         bl.addWidget(table_box, 3)
@@ -1090,7 +1091,7 @@ class RechargePage(QWidget):
                 for orient, _ in ORIENTS:
                     self.table.insertRow(row)
                     vals = [str(row + 1), "%d° %.0fm" % (angle, dist),
-                            orient, "—", "—", "—", "—", "0", "", ""]
+                            orient, "—", "—", "—", "0", "", ""]
                     for col, text in enumerate(vals):
                         item = QTableWidgetItem(text)
                         item.setTextAlignment(Qt.AlignCenter)
@@ -1188,7 +1189,6 @@ class RechargePage(QWidget):
             ok = row.get("result") == "通过"
             nav = row.get("nav") or ("通过" if ok else "失败")
             self._set_row(row_idx, ok, row.get("seconds") or 0.0,
-                          row.get("colli_dir") or "",
                           row.get("colli_cnt") or 0,
                           row.get("reason") or "", nav_text=nav,
                           fault_text=row.get("fault_text") or "")
@@ -1226,7 +1226,7 @@ class RechargePage(QWidget):
                 self, "回充测试启动失败",
                 getattr(self, "_last_run_message", ""))
 
-    def _set_row(self, row, ok, seconds, colli_dir, colli_cnt, reason="",
+    def _set_row(self, row, ok, seconds, colli_cnt, reason="",
                  nav_text=None, fault_text=""):
         nav = QTableWidgetItem(nav_text or ("通过" if ok else "失败"))
         # 超时不是导航失败, 结果列要直接显示「回充超时」(用户 2026-12-01)
@@ -1236,10 +1236,9 @@ class RechargePage(QWidget):
         res.setForeground(PASS_COLOR if ok else FAIL_COLOR)
         for col, item in ((3, nav), (4, res),
                           (5, QTableWidgetItem("%.1f" % seconds)),
-                          (6, QTableWidgetItem(colli_dir)),
-                          (7, QTableWidgetItem(str(colli_cnt))),
-                          (8, QTableWidgetItem(fault_text)),
-                          (9, QTableWidgetItem(reason))):
+                          (6, QTableWidgetItem(str(colli_cnt))),
+                          (7, QTableWidgetItem(fault_text)),
+                          (8, QTableWidgetItem(reason))):
             item.setTextAlignment(Qt.AlignCenter)
             self.table.setItem(row, col, item)
 

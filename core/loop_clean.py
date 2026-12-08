@@ -14,7 +14,7 @@ import re
 import time
 from datetime import datetime
 
-from core.apos.faults import (event_name, fault_event_from_log_line,
+from core.apos.faults import (event_name, iter_fault_events,
                               read_remote_fault_events)
 from core.apos.service import ParamService
 from core.apos.status import (CHARGING_STATUSES, CLEAN_STATUSES,
@@ -412,7 +412,7 @@ def run_loop_clean(ip, combos, clean_battery=30, recharge_battery=20,
         for ch, ok in oks.items():
             if ok:
                 applied[ch] = plan[ch]
-        names = {"mode": "模式", "fan": "吸力", "water": "水量"}
+        names = {"mode": "清扫模式", "fan": "吸力", "water": "水量"}
         desc = " ".join("%s=%s" % (names[ch], plan[ch])
                         for ch in ("mode", "fan", "water") if ch in plan)
         failed = [names[ch] for ch, ok in oks.items() if not ok]
@@ -444,19 +444,20 @@ def run_loop_clean(ip, combos, clean_battery=30, recharge_battery=20,
         if mcu is None:
             return
         now = time.time()
-        for _t, line in mcu.log_since(last_mcu_ts):
+        lines = list(mcu.log_since(last_mcu_ts))
+        for _t, line in lines:
             if "clean_location_success" in line:
                 location_ok = True
             # 清扫面积: get unclean area = 11.157500(m²), 以及
             # clean_node: unclean_area=[1115] total_area=[83] percent=[11]
             parse_clean_area_line(line, area_state)
-            ev = fault_event_from_log_line(line)
-            if ev:
-                items = result["errors"]
-                if not (items and items[-1]["event"] == ev
-                        and now - items[-1]["ts"] < 5):
-                    record_error(round_no, ev,
-                                 _status(st), line.strip()[:200])
+        # 故障事件统一提取(公共方法)
+        for ev, f_line in iter_fault_events([ln for _t, ln in lines]):
+            items = result["errors"]
+            if not (items and items[-1]["event"] == ev
+                    and now - items[-1]["ts"] < 5):
+                record_error(round_no, ev,
+                             _status(st), f_line.strip()[:200])
         last_mcu_ts = now
 
     def try_continue():

@@ -445,6 +445,43 @@ def test_relocation_page_shows_map_and_markers(qapp):
     assert marker.brush().color().name() == "#16a34a"
 
 
+def test_relocation_page_refreshes_when_robot_map_changes(qapp):
+    """机器人地图变化(mapID 变) -> 旧点位清空; 地图没变则保留拖动后的点位."""
+    from gui.relocation_page import RelocationPage
+    page = RelocationPage(device=None)
+    data = parse_map_files(
+        bytes([127] * 12), json.dumps(META).encode(), b"")
+    page._loading_ip = "1.2.3.4"
+    page._on_map_loaded({"map": data, "mapid": "1"})
+    page._points = [(100, 100)]
+    page._pending_points = False
+    page._on_map_loaded({"map": data, "mapid": "2"})
+    assert page._points == []          # 换图后旧点位作废
+    page._points = [(100, 100)]
+    page._on_map_loaded({"map": data, "mapid": "2"})
+    assert page._points == [(100, 100)]   # 同一张图刷新时保留点位
+
+
+def test_relocation_page_skips_map_refresh_while_running(qapp, monkeypatch):
+    """执行重定位测试期间不读图/不检测地图更新."""
+    from PySide6.QtGui import QShowEvent
+    from PySide6.QtTest import QTest
+
+    from gui.relocation_page import RelocationPage
+    page = RelocationPage(device=None)
+
+    class Dev:
+        connected_ip = "1.2.3.4"
+
+    page.device = Dev()
+    calls = []
+    monkeypatch.setattr(page, "load_map", lambda *a, **k: calls.append(1))
+    monkeypatch.setattr(page, "is_running", lambda: True)
+    page.showEvent(QShowEvent())
+    QTest.qWait(300)          # 等 singleShot(150ms) 触发窗口
+    assert calls == []
+
+
 def test_render_map_png_marks_points(tmp_path):
     from tools.relocation_report import render_map_png
     grid = bytes([127] * 20 + [255] * 20)      # 10x4: 上半未知/下半可走
@@ -564,6 +601,55 @@ def test_sweeper_pid_returns_none_when_missing(monkeypatch):
     assert reloc._sweeper_pid("1.2.3.4") is None
 
 
+def test_backup_original_map_uses_independent_dir(monkeypatch):
+    """测试前把原图备份到 /userdata/autotest/original_map(store 被删也能恢复)."""
+    from core import relocation as reloc
+    calls = []
+
+    def fake_ssh(ip, cmd, timeout=20):
+        calls.append(cmd)
+        return ("OK" if ("/userdata/store/maps/5.bkmap" in cmd
+                         and "echo OK" in cmd) else "")
+
+    monkeypatch.setattr(reloc, "_ssh_run", fake_ssh)
+    logs = []
+    dst = reloc._backup_original_map("1.2.3.4", "5",
+                                     "/missing/5.bkmap", logs.append)
+    assert dst == "/userdata/autotest/original_map/5.bkmap"
+    assert any("已备份测试前地图" in line for line in logs)
+    assert calls
+
+
+def test_restore_original_map_when_map_lost(monkeypatch):
+    """活动地图为空(丢失)时也要重新加载原图, 而不是直接跳过."""
+    from core import relocation as reloc
+    logs = []
+    loaded = []
+    monkeypatch.setattr(reloc, "_active_map_id", lambda st: "")
+    monkeypatch.setattr(reloc.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(reloc, "_stop_clean_idle", lambda *a, **k: None)
+    monkeypatch.setattr(reloc, "_wait_idle", lambda *a, **k: None)
+    monkeypatch.setattr(
+        reloc, "_load_map",
+        lambda st, path, mid, log: loaded.append((path, mid)) or True)
+    assert reloc._restore_original_map(
+        object(), object(), "5", "/bk/5.bkmap", None, logs.append)
+    assert loaded == [("/bk/5.bkmap", "5")]
+    assert any("丢失" in line for line in logs)
+
+
+def test_restore_original_map_skips_same_map(monkeypatch):
+    """活动地图就是原图时不做恢复(临时地图/正常状态不误触发)."""
+    from core import relocation as reloc
+    called = []
+    monkeypatch.setattr(reloc, "_active_map_id", lambda st: "5")
+    monkeypatch.setattr(reloc, "_load_map",
+                        lambda *a, **k: called.append(1) or True)
+    assert reloc._restore_original_map(
+        object(), object(), "5", "/bk/5.bkmap", None, lambda _m: None) is False
+    assert called == []
+
+
 def test_prepare_waits_for_charge_before_stopping_back_charge(monkeypatch):
     """电量守卫必须先于“结束回充”清理。
 
@@ -579,3 +665,11 @@ def test_prepare_waits_for_charge_before_stopping_back_charge(monkeypatch):
     reloc._prepare_test_start(object(), object(), lambda _m: None,
                               lambda: False)
     assert calls == ["guard", "cleanup"]
+
+
+def test_relocation_page_shows_no_map_status(qapp):
+    from gui.relocation_page import RelocationPage
+    page = RelocationPage(device=None)
+    page._plan_user = False
+    page._on_plan_failed("当前设备无地图")
+    assert page.status.text() == "当前设备无地图"

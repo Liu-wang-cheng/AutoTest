@@ -107,8 +107,8 @@ class ParamService:
         #   与上一台的 libapos 上传流同时存在会互卡，表现为连接慢、SN/固件读空。
         self._ready.clear()
         if autopack_running():
-            log.info("[连接] 检测到 AP 上位机运行：启用通道共存退避"
-                     "（共享上行，AP 看地图/点云时我们降低重连频率）")
+            log.info("[连接] 检测到 AP 上位机运行：本工具优先保活"
+                     "（更短重连间隔，AP 断线后由我们先抢回会话）")
         # 重连/换设备后旧的兜底状态必须清零, 否则新开好的推流会被当成
         # “已退轮询”而被 _read 绕过(用户 2026-11-17 代码审查)
         self._stream_stalls = 0
@@ -1018,8 +1018,8 @@ class ParamService:
             return                        # 推流已被续航测试借用
         ap = autopack_running()
         if ap:
-            # AP 共存时放宽判定, 避免 AP 的地图/点云流量把正常抖动误判为断流
-            stall = max(float(stall), 12.0)
+            # AP 共存时本工具优先: 不放宽断流判定, 尽早恢复
+            stall = max(float(stall), 6.0)
         now = time.time()
         if now < getattr(self, "_watch_at", 0.0):
             return
@@ -1027,7 +1027,7 @@ class ParamService:
             # 轮询兜底中: 定期试一次恢复推送, 成功则切回推送优先
             if now < self._stream_retry_at:
                 return
-            self._stream_retry_at = now + (60.0 if ap else 30.0)
+            self._stream_retry_at = now + (5.0 if ap else 30.0)
             self._wait_read_idle()
             try:
                 ok = bool(stream.start(
