@@ -107,20 +107,21 @@ cases:
 - `[531, 1900]` —— 坐标直点
 - `//*[@text='地图管理']` —— XPath(从 v1.4 Appium 用例迁移来的定位串)
 
-## 26 个动作速查
+## 28 个动作速查
 
 | 类别 | 动作 |
 |------|------|
 | 交互 | click · long_click · input · back · swipe · if_click · find_click · wait_for · wait_loading |
 | 断言 | assert · compare · diff |
 | 开关 | switch_to · assert_switch |
-| 地图 | room_zones · room_click · merge_zones · split_zone |
-| 数据 | grab · match · latest_record |
+| 地图 | room_zones · room_click · merge_zones · split_zone · spot_clean |
+| 数据 | latest_record |
 | 定时 | set_time · add_timer |
-| 条件 | if · if not |
-| 输出 | screenshot |
+| 条件 | if · if not · for · while |
+| 其他 | click_template · sleep |
 
-修饰参数(任何步骤可用):`desc` `wait` `timeout` `retry` `screenshot` `threshold`
+`grab` / `match` 与主动作共存、`screenshot` 是通用字段，三者不进分发表；
+完整 schema 共 30 项。修饰参数(任何步骤可用):`desc` `wait` `timeout` `retry` `screenshot` `threshold`
 
 ## 两条运行入口
 
@@ -144,7 +145,7 @@ cases:
 
 ## 前置条件
 
-GUI 工具栏「前置条件」四项(默认全选),对应 `core/session.py` 的 prepare():
+GUI 工具栏「前置条件」四项(默认启用, 可逐项切换),对应 `core/session.py` 的 prepare():
 
 | 项 | 行为 |
 |----|------|
