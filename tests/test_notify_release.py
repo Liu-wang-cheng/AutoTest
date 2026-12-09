@@ -107,6 +107,7 @@ def test_script_runs_when_invoked_as_file():
         [sys.executable, "tools/notify_release.py",
          "--version", "2.0.57", "--dry-run",
          "--version-json", "version.json"],
-        cwd=root, capture_output=True, text=True, timeout=60)
+        cwd=root, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "AP自动化测试平台 v2.0.57" in r.stdout
+    assert "AP自动化测试平台 v2.0.57" in (r.stdout or "")
