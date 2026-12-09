@@ -1,7 +1,7 @@
 {
   "version": "2.0.56",
   "sha256": "65a0b066cbbb1156fcab9089f4d3c4bb7f538ad04d23059cc194c59c5b355d2f",
-  "download_url": "https://github.com/Liu-wang-cheng/APP_AutoTest/releases/download/v2.0.56/AutoTest_v2.0.56.zip",
+  "download_url": "https://github.com/Liu-wang-cheng/AutoTest/releases/download/v2.0.56/AutoTest_v2.0.56.zip",
   "release_date": "2026-12-03",
   "release_notes": "### 新增\n\n- **循环清扫执行方式**: 新增「按电量执行 / 按清扫任务执行」下拉：\n  - 按电量：机器人回站充电/烘干即结束当前轮，换下一种组合；\n  - 按任务：完整执行一次清扫任务才结束本轮；中途低电回充后等充到\n    清扫电量再继续当前任务。\n- 循环清扫进入充电/烘干状态需持续超过 10 秒才确认，避免瞬时状态误判。\n\n### 修复\n\n- **OTA 更新报错 `_PYI_APPLICATION_HOME_DIR environment variable is not\n  defined!`**: 外层启动器从 PyInstaller onefile 改为 Nuitka onefile，\n  并在拉起真实程序前清理旧版 PyInstaller/Nuitka onefile 环境变量。\n- **低电回充失败处理**: 回充失败停在待机/休眠时重试 2 次，仍失败结束后续\n  测试；非低电场景则继续下一个任务。\n- 更新替换脚本的启动确认探测从 30 秒放宽到 60 秒。\n\n### 优化\n\n- 循环清扫回洗日志不再每 2 秒打印，改为首次 + 每 60 秒一次。",
   "min_version": "1.0"

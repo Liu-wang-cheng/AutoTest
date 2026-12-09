@@ -18,6 +18,7 @@ import re
 import struct
 import time
 
+from core.driver import split_texts
 from core.logger import get_logger
 
 log = get_logger()
@@ -422,7 +423,7 @@ class BatterySim:
                     r'"value"\s*:\s*\[([^\]]*)\]', text)
             arrays = []
             for raw in matches:
-                arr = [int(x) for x in raw.split(",") if str(x).strip()]
+                arr = [int(x) for x in split_texts(raw)]
                 if arr and arr not in arrays:
                     arrays.append(arr)
             if arrays:
