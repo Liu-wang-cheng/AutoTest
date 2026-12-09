@@ -34,7 +34,8 @@ from gui.report_panel import ReportsPanel
 from gui.runner_thread import RunWorker
 from gui.app_pages import install_pages
 from gui.update_ui import update_message
-from gui.window_state import restore_geometry, save_geometry
+from gui.window_state import (clamp_to_screen, install_autosave,
+                              restore_geometry, save_geometry)
 
 
 CASES_DIR = os.path.join(BASE_DIR, "Test_cases")
@@ -111,6 +112,11 @@ class MainWindow(CaseFileMixin, QMainWindow):
             self.resize(w, h)
             self.move(avail.x() + (avail.width() - w) // 2,
                       avail.y() + (avail.height() - h) // 2)
+        else:
+            # 保存的几何可能来自更大/已拔掉的显示器: 收缩到当前可用区域
+            clamp_to_screen(self)
+        # 拖完大小若程序被强杀, 只在 closeEvent 保存会丢; 这里防抖自动记住
+        self._geometry_saver = install_autosave(self)
 
         self._load_case_into_ui()
         self.render_cards()
@@ -2913,6 +2919,10 @@ class MainWindow(CaseFileMixin, QMainWindow):
         save_geometry(self)               # 下次打开沿用这次的大小/位置(用户要求)
         self._save_expanded_groups()      # 关窗前记住组展开状态(下次打开还原)
         self._cleanup_update_backups()    # 正常关窗 = 本次更新确实可用, 可以扔掉旧版本
+        try:
+            self.real_fault_page.shutdown()   # 正在模拟真实故障: 停止并恢复
+        except Exception:
+            pass
         self.device_page.shutdown()
         if self.worker:
             if QMessageBox.question(self, "正在执行", "用例正在执行,停止并退出?") == QMessageBox.Yes:

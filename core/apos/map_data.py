@@ -128,8 +128,71 @@ def active_map_id(st):
 
     ★ 定位失败时固件会切到"建图"的临时地图(实测 mapID=1, 400x400),
       必须用这个接口才能发现, record.tar.gz 可能还是旧图(2026-11-30)。
+    ★ 2026-12-08 实测: 设备明明有地图(界面正常显示), 但 GetMapInfo 服务
+      偶发返回空; 以前会直接判"设备无地图"。现在再从 maps_info.json /
+      multi_map_info.json 里挑最新的一张兜底, 避免误报。
+    """
+    mid = str((map_info(st) or {}).get("mapID") or "")
+    if mid:
+        return mid
+    return _active_map_id_from_info(st)
+
+
+def active_map_id_raw(st):
+    """只读 GetMapInfo 的 mapID, 不用地图清单兜底.
+
+    ★ 控制流(判断"当前图是否就是要的图"、恢复/保存校验)必须用它:
+      清单兜底给出的是"最近保存的图", 不代表机器人当前活动图; 拿它比较
+      会误判已恢复/已保存, 从而跳过真正的加载或保存(2026-12-09 审核)。
     """
     return str((map_info(st) or {}).get("mapID") or "")
+
+
+def _safe_int(value):
+    """字段转 int 的容错转换(固件里 tag/updateTime 偶尔不是数字)."""
+    try:
+        return int(float(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _active_map_id_from_info(st):
+    """GetMapInfo 不可用时, 从地图清单文件里挑最新的 mapID。"""
+    def _num(value):
+        return _safe_int(value)
+
+    def _newest(entries):
+        best = ""
+        best_key = None
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            mid = str(e.get("mapId") or e.get("map_id") or "").strip()
+            if not mid:
+                continue
+            key = (_num(e.get("tag")), _num(e.get("updateTime")),
+                   _num(e.get("useTimes")))
+            if best_key is None or key >= best_key:
+                best, best_key = mid, key
+        return best
+
+    for path in ("/userdata/store/maps/maps_info.json",
+                 "/userdata/store/maps/multi_map_info.json"):
+        try:
+            raw = st.read_file_bytes(path, timeout_ms=4000)
+            data = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("maps"), list):
+            mid = _newest(data["maps"])
+        else:
+            mid = _newest(list(data.values()))
+        if mid:
+            log.info("[地图] GetMapInfo 为空, 用地图清单兜底 mapID=%s" % mid)
+            return mid
+    return ""
 
 
 def get_map_id(st, map_data=None, retries=3):
@@ -160,6 +223,44 @@ def map_info(st):
     except Exception:
         return {}
     return ((data or {}).get("data") or {}).get("Mapinfo") or {}
+
+
+def _saved_map_candidates(st):
+    """地图清单里已保存的地图 [(mapID, bkmapPath)], 新的在前。
+
+    ★ 2026-12-08 实测 10.123: GetMapInfo 返回的活动地图 1796719566 是
+      400x400 的建图临时图, 没有对应 bkmap; 真正保存过的图在
+      multi_map_info.json 里(1796713410)。活动图读不到时要能回退到它。
+    """
+    entries = []
+    for path in ("/userdata/store/maps/multi_map_info.json",
+                 "/userdata/store/maps/maps_info.json"):
+        try:
+            raw = st.read_file_bytes(path, timeout_ms=6000)
+            data = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        vals = data.get("maps") if isinstance(data.get("maps"), list) \
+            else list(data.values())
+        for e in vals:
+            if not isinstance(e, dict):
+                continue
+            mid = str(e.get("mapId") or e.get("map_id") or "").strip()
+            if not mid:
+                continue
+            entries.append((mid, str(e.get("bkmapPath") or ""),
+                            _safe_int(e.get("tag")),
+                            _safe_int(e.get("updateTime"))))
+    entries.sort(key=lambda x: (x[2], x[3]), reverse=True)
+    out, seen = [], set()
+    for mid, bk, _tag, _upd in entries:
+        if mid in seen:
+            continue
+        seen.add(mid)
+        out.append((mid, bk or "/userdata/store/maps/%s.bkmap" % mid))
+    return out
 
 
 def read_active_map(st, log=None, need_pack_info=True, require_mapid=True):
@@ -218,6 +319,24 @@ def read_active_map(st, log=None, need_pack_info=True, require_mapid=True):
                     % (mapid, map_data.get("width"), map_data.get("height"),
                        "有" if (map_data.get("areas") or {}).get(
                            "forbidAreaValue") else "无"))
+    if map_data is None:
+        # 活动地图没保存(典型: 还在建图的临时图, mapID 400x400 但没有 bkmap)
+        # 或 GetMapInfo 为空: 用清单里最近保存过的一张地图兜底。
+        for saved_id, saved_bk in _saved_map_candidates(st):
+            if str(saved_id) == str(active_id):
+                continue
+            try:
+                raw_bk = st.read_file_bytes(saved_bk, timeout_ms=10000)
+                md_bk = parse_map_tar(raw_bk or b"")
+            except Exception:
+                continue
+            if not (md_bk.get("width") and md_bk.get("segment")):
+                continue
+            map_data, mapid, bkmap = md_bk, saved_id, saved_bk
+            if log:
+                log("[准备] 活动地图 %s 没有可用 bkmap, 使用最近保存地图 %s"
+                    % (active_id or "?", saved_id))
+            break
     record_md = {}
     record_id = ""
     if map_data is None or need_pack_info:
@@ -263,26 +382,60 @@ def _attach_charger_zone(map_data, st=None, ip=""):
 
 
 def _connect(ip, timeout):
-    """按厂商密码表逐个尝试 SSH, 返回 (client, last_error)。"""
+    """按厂商密码表逐个尝试 SSH, 返回 (client, last_error)。
+
+    ★ banner 阶段被 reset 多半是 dropbear 未认证会话占满/负载高, 换密码没用;
+      这里对这类错误整体退避重试一次(用户 2026-12-09)。
+    """
     import paramiko
+    import time
     from core.apos import voice_package as vp
 
     last = None
-    for pwd in vp.SSH_PASSWORDS:
-        try:
-            c = paramiko.SSHClient()
-            c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            c.connect(ip, username=vp.SSH_USER, password=pwd,
-                      timeout=timeout, banner_timeout=timeout,
-                      auth_timeout=timeout, look_for_keys=False,
-                      allow_agent=False)
+    for attempt in range(2):
+        banner_failed = False
+        for pwd in vp.SSH_PASSWORDS:
+            c = None
             try:
-                c.get_transport().set_keepalive(10)
-            except Exception:
-                pass
-            return c, None
-        except Exception as e:
-            last = e
+                c = paramiko.SSHClient()
+                c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                c.connect(ip, username=vp.SSH_USER, password=pwd,
+                          timeout=timeout, banner_timeout=timeout,
+                          auth_timeout=timeout, look_for_keys=False,
+                          allow_agent=False)
+                try:
+                    c.get_transport().set_keepalive(10)
+                except Exception:
+                    pass
+                return c, None
+            except Exception as e:
+                # ★ 失败也必须销毁 client/transport: 否则密码错误/banner
+                #   失败会在本机和机器人侧留下半开会话, 攒几次后 dropbear
+                #   不再发 banner(用户 2026-12-09 实测)。
+                if c is not None:
+                    try:
+                        tr = c.get_transport()
+                        if tr is not None:
+                            tr.close()
+                            sock = getattr(tr, "sock", None)
+                            if sock is not None:
+                                sock.close()
+                    except Exception:
+                        pass
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                last = e
+                low = str(e).lower()
+                if "banner" in low or "connection reset" in low:
+                    banner_failed = True
+                    break          # 握手层失败, 换密码没意义
+        if banner_failed and attempt == 0:
+            log.info("[SSH] banner 异常, 2 秒后重试一次: %s" % ip)
+            time.sleep(2)
+            continue
+        break
     return None, last
 
 
@@ -374,7 +527,11 @@ def _map_token(st):
         info = map_info(st) or {}
     except Exception:
         info = {}
-    mapid = str(info.get("mapID") or "")
+    # 用 active_map_id 而不是直接取 map_info: GetMapInfo 为空时还有清单兜底
+    try:
+        mapid = active_map_id(st) or ""
+    except Exception:
+        mapid = str(info.get("mapID") or "")
     try:
         bkmap = maps_info_path(st, mapid) if mapid else ""
     except Exception:
@@ -390,6 +547,11 @@ def _map_token(st):
         info_size = -1
     return (mapid, info.get("width"), info.get("height"),
             info.get("xmin"), info.get("ymin"), str(source), size, info_size)
+
+
+def map_token(st):
+    """轻量地图变化标识(页面判断"地图有没有更新"用, 不下载整包)."""
+    return _map_token(st)
 
 
 def fetch_map_isolated(ip, peer=None, stream=None, ttl=LAST_MAP_TTL):

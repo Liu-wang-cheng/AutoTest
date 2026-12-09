@@ -9,7 +9,10 @@ APOS 事件：
 `UploadStream.post_event()` 负责发送。这里只收录首批常用、可在设备参数里观察到
 变化的故障；验证通过后再按厂商的 100+ 条指令补全。
 """
+import os
 import re
+
+from core.apos.event_names_cn import ONBOARD_EVENT_NAMES
 
 #: 小组名（UI 分组用）
 GROUP_HARDWARE = "硬件故障"
@@ -292,7 +295,75 @@ EVENT_TOPICS = {
     "time_total_clean_start": "/event/onboard_ui",
     "try_poweroff_on_charger": "/event/onboard_ui",
     "water_box_mop_in": "/event/robot_monitor",
+    # ── 2026-12-08 从 APOSSDKHelp 补齐的 18 个 PostEvent(之前漏收) ──
+    "request_save_data": "/event/autopack_manager",
+    "map_segmentation_split": "/event/map_manager",
+    "force_change_erp_mode": "/event/task_node",
+    "start_dust_collect": "/event/task_manager",
+    "start_drain": "/event/app_sweeper",
+    "start_self_clean": "/event/task_manager",
+    "control_start_dry_mop": "/event/app_sweeper",
+    "control_stop_dry_mop": "/event/app_sweeper",
+    "control_start_wash_mop": "/event/app_sweeper",
+    "control_stop_wash_mop": "/event/app_sweeper",
+    "app_sweeper_start_disassemble_mop": "/event/task_manager",
+    "force_pattern_clean_type": "/event/component_ctrl",
+    "change_dry_mop_duration": "/event/component_ctrl",
+    "change_wash_mop_period": "/event/component_ctrl",
+    "change_wash_mop_temp": "/event/component_ctrl",
+    "change_dust_params": "/event/app_sweeper",
+    "app_sweeper_set_rewash_mode_switch": "/event/component_ctrl",
+    "control_add_water": "/event/onboard_ui",
 }
+
+#: 带参数的 PostEvent: 事件 -> {参数名: 类型}。厂商 SDK 里这些参数是必填的,
+#: 只发事件名设备不会执行(2026-12-08 从 APOSSDKHelp 方法体提取)。
+EVENT_PARAM_SCHEMA = {
+    "request_save_data": {"node_name": "string"},
+    "map_segmentation_split": {"splitVal": "int", "pointX1": "int",
+                               "pointY1": "int", "pointX2": "int",
+                               "pointY2": "int"},
+    "force_change_erp_mode": {"mode": "string"},
+    "start_dust_collect": {"is_open_dust_collect": "bool",
+                           "is_dust_collect_keyboard_active": "bool"},
+    "force_pattern_clean_type": {"clean_type": "string"},
+    "change_dry_mop_duration": {"data": "int"},
+    "change_wash_mop_period": {"data": "int"},
+    "change_wash_mop_temp": {"data": "int"},
+    "change_dust_params": {"need_dust_collect_time": "int"},
+    "app_sweeper_set_rewash_mode_switch": {"switch": "bool"},
+    "control_add_water": {"AddWaterControl": "int"},
+}
+
+#: 参数有安全默认值的, 界面上直接触发时自动带上; 其余需要人工填参数。
+EVENT_DEFAULT_PARAMS = {
+    "start_dust_collect": {"is_open_dust_collect": True,
+                           "is_dust_collect_keyboard_active": False},
+    "force_change_erp_mode": {"mode": "enter"},
+    "app_sweeper_set_rewash_mode_switch": {"switch": True},
+    "control_add_water": {"AddWaterControl": 7},
+}
+
+
+#: 「模拟故障事件」按钮先放的电池保护事件(用户 2026-12-09)。
+#: 具体触发方式后续确定, 先固定清单供界面/测试使用。
+BATTERY_PROTECTION_EVENTS = (
+    ("error_battery_high_temperture", "电池充电高温"),
+    ("error_battery_low_temperture", "电池充电低温"),
+    ("error_battery_discharge_high_temperature", "电池放电高温"),
+    ("error_battery_discharge_low_temperature", "电池放电低温"),
+)
+
+
+def default_event_params(event):
+    """触发事件时自动携带的参数(没有参数返回 {})。"""
+    return dict(EVENT_DEFAULT_PARAMS.get(str(event or "").strip()) or {})
+
+
+def event_param_schema(event):
+    """该事件需要哪些参数; 没有参数返回 {}。"""
+    return dict(EVENT_PARAM_SCHEMA.get(str(event or "").strip()) or {})
+
 
 _LED_KEYS = ("rgb_led__home", "rgb_led__start", "rgb_led__power",
              "rgb_led__error", "rgb_led__ring")
@@ -469,6 +540,189 @@ def load_event_config(path):
     return out
 
 
+#: 机器人灯效标识 → 中文(显示用; HS4 词表有更准确的名字时仍以词表为准)
+EFFECT_NAMES = {
+    "all_off": "关闭",
+    "white_on": "白灯常亮", "white_flick": "白灯快闪",
+    "white_slow_flick": "白灯慢闪", "white_breathing": "白灯呼吸",
+    "white_slow_3": "白灯慢闪3次", "white_flick_3": "白灯快闪3次",
+    "red_on": "红灯常亮", "red_flick": "红灯快闪",
+    "red_breathing": "红灯呼吸", "red_slow_flick": "红灯慢闪",
+    "red_flick_3": "红灯快闪3次", "red_alt_3": "红灯交替闪3次",
+    "blue_flick": "蓝灯快闪", "blue_slow_flick": "蓝灯慢闪",
+    "pink_on": "粉灯常亮", "pink_flick": "粉灯快闪",
+}
+
+_COLOR_NAMES = {
+    "white": "白灯", "red": "红灯", "green": "绿灯", "blue": "蓝灯",
+    "yellow": "黄灯", "pink": "粉灯", "purple": "紫灯", "orange": "橙灯",
+    "cyan": "青灯",
+}
+_MODE_NAMES = {
+    "on": "常亮", "off": "关闭", "flick": "快闪", "slow_flick": "慢闪",
+    "slow": "慢闪", "breathing": "呼吸", "slow_breathing": "慢呼吸",
+    "alt": "交替闪",
+}
+
+
+def effect_name(effect):
+    """灯效 identifier → 中文; 兼容白灯有多个灯珠(white1/white2/white3)。
+
+    例: white1_on → 白灯常亮、red_flick_3 → 红灯快闪3次、
+        white1_on_3s → 白灯常亮3秒。
+    """
+    e = str(effect or "").strip()
+    if not e:
+        return ""
+    if e in EFFECT_NAMES:
+        return EFFECT_NAMES[e]
+    m = re.match(r"([a-z]+)\d*(?:_(.+))?$", e)
+    if not m:
+        return e
+    color = _COLOR_NAMES.get(m.group(1))
+    if not color:
+        return e
+    rest = m.group(2) or ""
+    mode_m = re.match(
+        r"(on|off|flick|slow_flick|slow|breathing|slow_breathing|alt)"
+        r"(?:_(\d+)(s?))?$", rest)
+    if not mode_m:
+        return e
+    text = color + _MODE_NAMES.get(mode_m.group(1), mode_m.group(1))
+    if mode_m.group(2):
+        unit = "秒" if mode_m.group(3) == "s" else "次"
+        text += mode_m.group(2) + unit
+    return text
+
+
+def parse_onboard_ui(data):
+    """机器人 `/oem/bin/app/config/onboard_ui.json` → 事件期望配置。
+
+    用户 2026-12-08: 不再依赖手动传 AP 事件配置, 优先用机器人内部
+    `event_map`(每条事件带 beep_action 语音号 + rgb_ui_show 灯效)。
+    返回结构与 load_event_config 一致: {event: {name,sound,led,led_names,...}}。
+    """
+    ps = (data or {}).get("property_set") or {}
+    em = ps.get("event_map") or {}
+    from core.apos.status import status_label
+    out = {}
+    for topic, items in em.items():
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            ev = str(it.get("event") or "").strip()
+            if not ev:
+                continue
+            # 电量显示类事件(10% 一档的充电电量灯效)不是灯显语音测试项, 过滤
+            if re.match(r"between_\d+per_and_\d+per_charging_power$", ev):
+                continue
+            sound = str(it.get("beep_action") or "").strip()
+            raw_led = it.get("rgb_ui_show") or {}
+            led = {str(k): str(v) for k, v in raw_led.items() if v}
+            if not sound and not led:
+                # 与灯显语音无关的动作事件, 不进验证清单
+                continue
+            name = ONBOARD_EVENT_NAMES.get(ev)
+            if not name and ev.startswith("work_status_"):
+                name = status_label(ev) or ev
+            if not name:
+                name = event_name(ev) or ev
+            info = out.setdefault(ev, {
+                "name": name, "sound": "", "led": {}, "led_names": {},
+                "topic": topic, "must_play": False,
+            })
+            if sound and not info["sound"]:
+                info["sound"] = sound
+            info["must_play"] = info["must_play"] or bool(
+                it.get("must_play"))
+            if led:
+                info["led"].update(led)
+                for dev, eff in led.items():
+                    info["led_names"][dev] = {
+                        "device": _short_device_name("", dev),
+                        "effect": effect_name(eff),
+                        "effect_id": eff,
+                    }
+    return out
+
+
+#: 不同固件/机型的 onboard_ui 路径(2026-12-08 实测: 新固件在 /oem,
+#: 老固件/APK 化固件在 /tmp/approm; 前者是后者的链接/副本)
+ONBOARD_UI_PATHS = (
+    "/oem/bin/app/config/onboard_ui.json",
+    "/tmp/approm/config/onboard_ui.json",
+    "/oem/bin/approm/config/onboard_ui.json",
+)
+
+
+def _robot_event_cache_path():
+    # 取模块属性而不是 `from ... import BASE_DIR`: 后者是模块级绑定, 测试里
+    # patch core.driver.BASE_DIR 对已绑定的副本无效(见 tests/test_conftest_guard)
+    from core import driver
+    return os.path.join(driver.BASE_DIR, "config", "fault_events",
+                        "robot_onboard_ui.json")
+
+
+def save_robot_event_config(expect, meta=None):
+    """把机器人事件配置写入本机事件库(跨重启/未连接时也能识别事件)."""
+    import json
+    import os
+    import time
+    path = _robot_event_cache_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {"version": 1,
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "meta": meta or {},
+            "events": expect or {}}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
+def load_cached_robot_event_config():
+    """读取上次保存的机器人事件库; 没有/损坏返回 {}."""
+    import json
+    try:
+        with open(_robot_event_cache_path(), encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    events = data.get("events") if isinstance(data, dict) else None
+    return events if isinstance(events, dict) else {}
+
+
+def load_robot_event_config(ip, timeout=8):
+    """SSH 读取机器人内部灯显语音配置, 返回事件期望配置(失败抛异常)."""
+    import json
+
+    from core.apos.map_data import _connect
+    client, err = _connect(ip, timeout)
+    if client is None:
+        raise RuntimeError("SSH 连接失败: %s" % (err or "未知错误"))
+    text = ""
+    err_txt = ""
+    try:
+        for path in ONBOARD_UI_PATHS:
+            _in, out, errf = client.exec_command(
+                "cat %s 2>/dev/null" % path, timeout=timeout)
+            text = out.read().decode("utf-8", "replace")
+            if text.strip():
+                break
+            err_txt = errf.read().decode("utf-8", "replace").strip()
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+    if not text.strip():
+        raise RuntimeError(
+            "机器人没有找到灯显语音配置(%s): %s"
+            % (" / ".join(ONBOARD_UI_PATHS), err_txt or "空文件"))
+    return parse_onboard_ui(json.loads(text))
+
+
 def _short_device_name(name, dev_id=""):
     """配置里是「RGB回充灯设备」这种长名; 显示时用「回充灯 / 电源灯」。"""
     if dev_id == "rgb_led__home":
@@ -491,8 +745,12 @@ def led_name_maps(expected):
         for dev, info in (exp.get("led_names") or {}).items():
             dev_names.setdefault(
                 dev, _short_device_name(info.get("device"), dev))
-            effect_names.setdefault(info.get("effect_id") or "",
-                                    info.get("effect") or "")
+            eid = str(info.get("effect_id") or "")
+            cn = str(info.get("effect") or "")
+            # 旧事件库/配置里 effect 可能还是原始 identifier, 用内置词表兜底
+            if not cn or cn == eid:
+                cn = effect_name(eid)
+            effect_names.setdefault(eid, cn)
     return dev_names, effect_names
 
 
@@ -505,8 +763,11 @@ def led_display(led, expected=None):
     for dev, effect in sorted(
             (led or {}).items(),
             key=lambda kv: (order.get(kv[0], 2), str(kv[0]))):
-        parts.append(f"{dev_names.get(dev, dev)}="
-                     f"{effect_names.get(effect, effect)}")
+        dev_text = (dev_names.get(dev) or _short_device_name("", dev)
+                    or str(dev))
+        effect_text = (effect_names.get(effect) or effect_name(effect)
+                       or str(effect))
+        parts.append(f"{dev_text}={effect_text}")
     return "、".join(parts)
 
 
@@ -713,6 +974,25 @@ EVENT_NAMES = {
     "time_total_clean_start": "累计清扫开始",
     "try_poweroff_on_charger": "充电桩上无法关机事件",
     "water_box_mop_in": "水箱拖布安装",
+    # 2026-12-08 从 APOSSDKHelp 补的 18 个 PostEvent
+    "request_save_data": "请求保存数据",
+    "map_segmentation_split": "地图分区拆分",
+    "force_change_erp_mode": "强制切换ERP模式",
+    "start_dust_collect": "开始集尘",
+    "start_drain": "开始排水",
+    "start_self_clean": "开始自清洁",
+    "control_start_dry_mop": "开始烘干拖布",
+    "control_stop_dry_mop": "停止烘干拖布",
+    "control_start_wash_mop": "开始洗拖布",
+    "control_stop_wash_mop": "停止洗拖布",
+    "app_sweeper_start_disassemble_mop": "开始拆卸拖布",
+    "force_pattern_clean_type": "强制指定清扫类型",
+    "change_dry_mop_duration": "修改烘干时长",
+    "change_wash_mop_period": "修改洗拖布周期",
+    "change_wash_mop_temp": "修改洗拖布水温",
+    "change_dust_params": "修改集尘参数",
+    "app_sweeper_set_rewash_mode_switch": "设置重洗模式开关",
+    "control_add_water": "控制加水",
 }
 
 
@@ -720,7 +1000,8 @@ def event_name(event, expected=None):
     """事件的中文名：配置里的名称 > 内置翻译 > identifier。"""
     e = str(event or "").strip()
     info = (expected or {}).get(e) or {}
-    return str(info.get("name") or "").strip() or EVENT_NAMES.get(e) or e
+    return (str(info.get("name") or "").strip() or EVENT_NAMES.get(e)
+            or ONBOARD_EVENT_NAMES.get(e) or e)
 
 
 def _preset_group(event):

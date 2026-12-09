@@ -349,11 +349,14 @@ def verify(actual, expected, event, project=None):
 
 def _effect_cn(expected, effect):
     """灯效 identifier → 配置里的中文名（红色慢闪等）。"""
+    from core.apos import faults
     for exp in (expected or {}).values():
         for dev, meta in (exp.get("led_names") or {}).items():
             if meta.get("effect_id") == effect:
-                return meta.get("effect") or effect
-    return effect
+                cn = str(meta.get("effect") or "")
+                if cn and cn != effect:
+                    return cn
+    return faults.effect_name(effect) or effect
 
 
 def _led_text(led, exp=None):

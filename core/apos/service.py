@@ -198,8 +198,11 @@ class ParamService:
         except Exception:
             return ""
 
-    def post_event(self, topic, event):
-        """发任意机器人事件(配置事件手动验证用)。返回是否发送成功。"""
+    def post_event(self, topic, event, params=None):
+        """发任意机器人事件(配置事件手动验证用)。返回是否发送成功。
+
+        params: 带参数的事件(集尘/洗拖布/加水等)需要的 PostEvent 参数。
+        """
         stream = self.stream
         if (stream is None or not str(topic or "").strip()
                 or not str(event or "").strip()):
@@ -209,7 +212,10 @@ class ParamService:
                      "(看门狗会自动重连)")
             return False
         try:
-            rc = stream.post_event(topic, event)
+            if params:
+                rc = stream.post_event(topic, event, params=params)
+            else:
+                rc = stream.post_event(topic, event)
             # ★ 厂商 SDK 的返回值不是可靠的成败标志: 实测有的设备返回负数,
             #   但事件已经送达并播报(用户 2026-11-13)。只要调用没抛异常就
             #   继续按设备日志判定, 不要在这里误报"发送失败"。

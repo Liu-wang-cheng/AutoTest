@@ -1,7 +1,7 @@
 case_order: 2
 module: 快速建图
 cases:
-- name: 快速建图完整流程
+- name: '快速建图'
   priority: P1
   wait: 5
   steps:

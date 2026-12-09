@@ -40,6 +40,26 @@ def test_post_event_negative_rc_is_not_reported_as_failure():
     assert ParamService(object(), [], stream=Down()).post_event("x", "y") is False
 
 
+def test_service_post_event_forwards_params():
+    """带参数的事件(集尘/洗拖布/加水)要把 params 透传到上传流."""
+    class Stream:
+        running = True
+
+        def __init__(self):
+            self.seen = None
+
+        def post_event(self, *args, **kwargs):
+            self.seen = (args, kwargs)
+            return 0
+
+    st = Stream()
+    svc = ParamService(object(), [], stream=st)
+    assert svc.post_event("/event/task_manager", "start_dust_collect",
+                          params={"is_open_dust_collect": True}) is True
+    assert st.seen[0] == ("/event/task_manager", "start_dust_collect")
+    assert st.seen[1]["params"] == {"is_open_dust_collect": True}
+
+
 # ── 上传流：构造/解析 ──
 def test_stream_start_without_dll_returns_false(tmp_path):
     stream = UploadStream(tmp_path, license_text="lic")
@@ -1200,3 +1220,29 @@ def test_start_segment_clean_uses_auto_area():
             "cleanId": [1, 2],
         }),
     ]
+
+
+def test_send_event_holds_session_lock_against_deinit():
+    """发事件必须持会话锁: 否则会和看门狗 DeInit 并发, 用旧句柄写坏 SDK 堆."""
+    st = UploadStream()
+    st._handle = 7
+    held = {"v": False}
+
+    class _Life:
+        def __enter__(self):
+            held["v"] = True
+
+        def __exit__(self, *_a):
+            held["v"] = False
+
+    class _Api:
+        def AposSdkSendEvent(self, handle, topic, _arg):
+            assert held["v"] is True      # 调 SDK 时必须已持有 _life
+            assert handle == 7
+            assert topic == b"/event/test"
+            return 0
+
+    st._life = _Life()
+    st._api = (_Api(), None)
+    assert st.send_event("/event/test") == 0
+    assert held["v"] is False

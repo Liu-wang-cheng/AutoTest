@@ -1,0 +1,3122 @@
+{
+ "version": 1,
+ "saved_at": "2026-12-09 19:22:31",
+ "meta": {
+  "ip": "192.168.10.21",
+  "model": "CLA_ZY2L",
+  "firmware": "1.4.15",
+  "sn": "LDTest0012"
+ },
+ "events": {
+  "work_status_charging": {
+   "name": "充电中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_breathing"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯呼吸",
+     "effect_id": "white_breathing"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_full_charging": {
+   "name": "充满",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_error": {
+   "name": "故障",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_shutdown": {
+   "name": "关机",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "all_off"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_back_charge_pause": {
+   "name": "回充暂停",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_area_clean": {
+   "name": "划区清扫中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_total_clean": {
+   "name": "全局清扫中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_dormant": {
+   "name": "休眠中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "all_off",
+    "rgb_led__local_clean": "all_off"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_curpoint_clean": {
+   "name": "定点清扫中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_pause": {
+   "name": "暂停",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_explore_map": {
+   "name": "建图中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_explore_map_pause": {
+   "name": "建图暂停",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "work_status_idle": {
+   "name": "待机",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/work_status",
+   "must_play": false
+  },
+  "clean_start": {
+   "name": "开始清扫",
+   "sound": "0130",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "clean_paused": {
+   "name": "清扫暂停",
+   "sound": "0170",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_resume": {
+   "name": "继续清扫",
+   "sound": "0180",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_finish": {
+   "name": "清扫完成",
+   "sound": "0210",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "cannot_upgrade": {
+   "name": "无法升级",
+   "sound": "0431",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "charge_ok_resume_clean": {
+   "name": "充电完成继续清扫",
+   "sound": "0190",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "try_poweroff_on_charger": {
+   "name": "充电座上尝试关机",
+   "sound": "0030",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "low_bat_poweroff": {
+   "name": "低电量关机",
+   "sound": "0002",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_enter_low_battery_back_chager": {
+   "name": "低电量进入回充",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_slow_flick",
+    "rgb_led__start": "red_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯慢闪",
+     "effect_id": "white_slow_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯常亮",
+     "effect_id": "red_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "low_battery_find_charger": {
+   "name": "低电量寻找充电桩",
+   "sound": "0250",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "low_battery_to_clean": {
+   "name": "低电量开始清扫",
+   "sound": "0250",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "low_battery_to_clean_on_charger": {
+   "name": "充电座上低电量清扫",
+   "sound": "0260",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "restart_work_and_build_map": {
+   "name": "重新开始建图",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_not_low_battery_back_chager": {
+   "name": "电量恢复退出低电回充",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_slow_flick",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯慢闪",
+     "effect_id": "white_slow_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "uvc_off": {
+   "name": "关闭UV杀菌",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "led_off": {
+   "name": "关闭灯显",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "all_off",
+    "rgb_led__local_clean": "all_off"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "shutdown": {
+   "name": "关机",
+   "sound": "0002",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "all_off",
+    "rgb_led__local_clean": "all_off"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "back_charger_fail": {
+   "name": "回充失败",
+   "sound": "0270",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "back_charger_paused": {
+   "name": "回充暂停",
+   "sound": "0170",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "factory_reset_success": {
+   "name": "恢复出厂设置成功",
+   "sound": "0045",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "back_charger_resume": {
+   "name": "继续回充",
+   "sound": "0039",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "error_garbage_box_full": {
+   "name": "垃圾盒满",
+   "sound": "0811",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "led_on": {
+   "name": "打开灯显",
+   "sound": "",
+   "led": {
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "charging": {
+   "name": "充电中",
+   "sound": "0310",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "area_clean_start": {
+   "name": "开始划区清扫",
+   "sound": "0150",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "back_charger_start": {
+   "name": "开始回充",
+   "sound": "0230",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "request_factory_reset": {
+   "name": "请求恢复出厂设置",
+   "sound": "0040",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "auto_area_clean_start": {
+   "name": "开始自动划区清扫",
+   "sound": "0140",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "remote_ctrl_start": {
+   "name": "开始遥控",
+   "sound": "0530",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "clean_cannot_arrive": {
+   "name": "清扫区域不可达",
+   "sound": "0771",
+   "led": {
+    "rgb_led__home": "red_flick_3",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "work_status_clean": {
+   "name": "清扫中",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "remote_ctrl_stop": {
+   "name": "结束遥控",
+   "sound": "0545",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "system_start": {
+   "name": "系统启动",
+   "sound": "Q001",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "all_off"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "find_robot": {
+   "name": "寻找机器人",
+   "sound": "0520",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "change_volum": {
+   "name": "调节音量",
+   "sound": "0104",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "time_to_work_start": {
+   "name": "定时任务开始",
+   "sound": "0110",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "start_form_forbid_area": {
+   "name": "开始划禁区",
+   "sound": "0780",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "charge_ok_resume_explore_map": {
+   "name": "充电完成继续建图",
+   "sound": "0200",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "restart_work_and_explore_map": {
+   "name": "重新开始探索建图",
+   "sound": "0480",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "explore_map_resume": {
+   "name": "继续建图",
+   "sound": "0200",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "explore_map_start": {
+   "name": "开始建图",
+   "sound": "0160",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "explore_map_finish_back_charger": {
+   "name": "建图完成回充",
+   "sound": "0220",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "explore_map_paused": {
+   "name": "建图暂停",
+   "sound": "0170",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_enter_low_battery_idle": {
+   "name": "低电量进入待机",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "red_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯常亮",
+     "effect_id": "red_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_not_low_battery_idle": {
+   "name": "电量恢复退出低电待机",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "dust_box_water_box_out_motion": {
+   "name": "尘盒/水箱取出(移动中)",
+   "sound": "0350",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "mop_out_non_motion": {
+   "name": "拖布取出(静止)",
+   "sound": "0841",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "mop_out_motion": {
+   "name": "拖布取出(移动中)",
+   "sound": "0841",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "enter_silent_mode": {
+   "name": "进入静音模式",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "all_off"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "exit_silent_mode": {
+   "name": "退出静音模式",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "line_laser_avoid_obstacle_dirty": {
+   "name": "线激光避障脏污",
+   "sound": "0850",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "line_laser_wall_follow_dirty": {
+   "name": "线激光沿墙脏污",
+   "sound": "0690",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_location_success": {
+   "name": "清扫定位成功",
+   "sound": "",
+   "led": {
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "explore_map_location_success": {
+   "name": "建图定位成功",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "location_start": {
+   "name": "开始定位",
+   "sound": "0230",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "garbage_box_full": {
+   "name": "垃圾盒满",
+   "sound": "0811",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_relocation": {
+   "name": "清扫重定位",
+   "sound": "",
+   "led": {
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "explore_map_relocation": {
+   "name": "建图重定位",
+   "sound": "",
+   "led": {
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "rug_start_error": {
+   "name": "地毯启动异常",
+   "sound": "0910",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "disturb_light": {
+   "name": "勿扰灯",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "mop_clean_start": {
+   "name": "开始洗拖布",
+   "sound": "0153",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "sewage_water_tank_out": {
+   "name": "污水箱取出",
+   "sound": "0844",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "sewage_water_tank_in": {
+   "name": "污水箱装回",
+   "sound": "0845",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_sewage_tank_out": {
+   "name": "基站污水箱取出",
+   "sound": "0073",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "base_station_clean_water_tank_out": {
+   "name": "基站清水箱取出",
+   "sound": "0071",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_clean_water_tank_in": {
+   "name": "基站清水箱装回",
+   "sound": "0072",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_sewage_tank_in": {
+   "name": "基站污水箱装回",
+   "sound": "0075",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_mop_done": {
+   "name": "洗拖布完成",
+   "sound": "0824",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "clean_mop_start": {
+   "name": "开始洗拖布",
+   "sound": "0801",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "station_detergent_bottle_out": {
+   "name": "清洁液瓶取出",
+   "sound": "0815",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_detergent_bottle_in": {
+   "name": "清洁液瓶装回",
+   "sound": "0816",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_paused_by_charge_key": {
+   "name": "充电键暂停清扫",
+   "sound": "0171",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "clean_finish_back_charger": {
+   "name": "清扫完成回充",
+   "sound": "0210",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "side_brush_extend_short": {
+   "name": "边刷伸缩短路",
+   "sound": "0601",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "side_brush_extend_stuck": {
+   "name": "边刷伸缩卡住",
+   "sound": "0603",
+   "led": {
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "cliff_sensor_error": {
+   "name": "悬崖传感器异常",
+   "sound": "0630",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "cliff_start": {
+   "name": "悬崖检测触发",
+   "sound": "0741",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "dock_water_recovery": {
+   "name": "基站回收水",
+   "sound": "0831",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "robot_leave_dock": {
+   "name": "机器人离开充电座",
+   "sound": "0834",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_sewage_pump_short": {
+   "name": "基站污水泵短路",
+   "sound": "0829",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_clean_water_pump_short": {
+   "name": "基站清水泵短路",
+   "sound": "0828",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "roller_clean_tray_missing_or_overflow": {
+   "name": "滚筒清洁盘缺失或溢水",
+   "sound": "0827",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "start_roller_clean_tray_missing": {
+   "name": "启动滚筒清洁托盘缺失",
+   "sound": "0825",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "dry_mop_start": {
+   "name": "开始烘干拖布",
+   "sound": "0800",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_breathing"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯呼吸",
+     "effect_id": "white_breathing"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "app_sweeper_enter_low_battery_wash_mop": {
+   "name": "低电量进入洗拖布",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯常亮",
+     "effect_id": "red_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_enter_low_battery_dry_mop": {
+   "name": "低电量进入烘干拖布",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_breathing"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯呼吸",
+     "effect_id": "red_breathing"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_enter_low_battery_collect_dust": {
+   "name": "低电量进入集尘",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯常亮",
+     "effect_id": "red_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_enter_low_battery_location": {
+   "name": "低电量进入定位",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯常亮",
+     "effect_id": "red_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "app_sweeper_enter_low_battery_remote_ctrl": {
+   "name": "低电量进入遥控",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "station_self_clean": {
+   "name": "基站自清洁",
+   "sound": "0154",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "base_station_clean_water_tank_empty": {
+   "name": "基站清水箱缺水",
+   "sound": "0818",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "base_station_sewage_tank_full": {
+   "name": "基站污水箱满",
+   "sound": "0852",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "base_station_clean_water_tank_not_in": {
+   "name": "基站清水箱未安装",
+   "sound": "0806",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "base_station_sewage_tank_not_in": {
+   "name": "基站污水箱未安装",
+   "sound": "0808",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "factory_reset_ab_to_start": {
+   "name": "恢复出厂设置准备重启",
+   "sound": "0051",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "factory_reset_exit": {
+   "name": "退出恢复出厂设置",
+   "sound": "0057",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "sewage_tank_not_in_place": {
+   "name": "污水箱未到位",
+   "sound": "0679",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "net_connect_idle": {
+   "name": "网络连接空闲",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": false
+  },
+  "empty_robot_water_tank_start": {
+   "name": "开始清空机器人水箱",
+   "sound": "0801",
+   "led": {
+    "rgb_led__home": "white_flick",
+    "rgb_led__start": "white_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "empty_robot_water_tank_done": {
+   "name": "清空机器人水箱完成",
+   "sound": "0824",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "station_detergent_not_enough": {
+   "name": "清洁液不足",
+   "sound": "0814",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "robot_leave_base_station": {
+   "name": "机器人离开基站",
+   "sound": "0834",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "cleaning_drum_not_in_place": {
+   "name": "清洁滚筒未到位",
+   "sound": "0681",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "base_station_temperature_sensor_error": {
+   "name": "基站温度传感器异常",
+   "sound": "0830",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "dry_mop_fan_error": {
+   "name": "烘干风机异常",
+   "sound": "0837",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "charger_slow_err": {
+   "name": "充电缓慢异常",
+   "sound": "0580",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "drainage_water_with_mop": {
+   "name": "带拖布排水",
+   "sound": "0923",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "drainage_water_without_base_station_tray": {
+   "name": "基站托盘缺失排水",
+   "sound": "0922",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/onboard_ui",
+   "must_play": true
+  },
+  "error_side_brush_stuck": {
+   "name": "边刷卡住",
+   "sound": "0600",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_side_brush_err": {
+   "name": "边刷异常",
+   "sound": "0602",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_drop": {
+   "name": "地检异常",
+   "sound": "0741",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_battery_disconnect": {
+   "name": "电池断开",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "battery_disconnect": {
+   "name": "电池断开",
+   "sound": "0580",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_fan_stuck": {
+   "name": "风机卡住",
+   "sound": "0640",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_fan_err": {
+   "name": "风机异常",
+   "sound": "0674",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "back_charger_lost_pose": {
+   "name": "回充定位丢失",
+   "sound": "0270",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_physical_trapped": {
+   "name": "物理被困",
+   "sound": "0720",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_front_wall_dirty": {
+   "name": "前撞脏污",
+   "sound": "0670",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_lidar_tilt": {
+   "name": "激光雷达倾斜",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_lidar_obscured": {
+   "name": "激光雷达遮挡",
+   "sound": "0670",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_lidar_err": {
+   "name": "激光雷达异常",
+   "sound": "0672",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "pickup": {
+   "name": "机器人被拿起",
+   "sound": "0730",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_collision_stuck": {
+   "name": "碰撞卡住",
+   "sound": "0650",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "clean_lost_pose": {
+   "name": "清扫定位丢失",
+   "sound": "0480",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_tilt_do_task": {
+   "name": "倾斜面启动",
+   "sound": "0740",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_water_pump_err": {
+   "name": "水泵异常",
+   "sound": "0675",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_psd_dirty": {
+   "name": "PSD脏污",
+   "sound": "0690",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_right_wheel_stuck": {
+   "name": "右轮卡住",
+   "sound": "0610",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_middle_brush_stuck": {
+   "name": "中刷卡住",
+   "sound": "0590",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_middle_brush_err": {
+   "name": "中刷异常",
+   "sound": "0604",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_left_wheel_stuck": {
+   "name": "左轮卡住",
+   "sound": "0610",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_right_wheel_err": {
+   "name": "右轮异常",
+   "sound": "0611",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_left_wheel_err": {
+   "name": "左轮异常",
+   "sound": "0611",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_pwm_water_pump_err": {
+   "name": "PWM水泵异常",
+   "sound": "0675",
+   "led": {},
+   "led_names": {},
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_virtual_trapped": {
+   "name": "虚拟墙被困",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_lidar_stuck": {
+   "name": "激光雷达卡住",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_lidar_protective_cover": {
+   "name": "激光雷达保护盖",
+   "sound": "0680",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_mop_error": {
+   "name": "拖布异常",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_line_laser_error": {
+   "name": "线激光异常",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_kit_lidar_speed": {
+   "name": "激光雷达转速异常",
+   "sound": "0671",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_battery_discharge_high_temperature": {
+   "name": "电池放电高温异常",
+   "sound": "0580",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_battery_discharge_low_temperature": {
+   "name": "电池放电低温异常",
+   "sound": "0580",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_ultrasonic_carpet_err": {
+   "name": "超声地毯异常",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_wheel_lift_right_open_short_circuit": {
+   "name": "右越障轮开路/短路",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_wheel_lift_left_open_short_circuit": {
+   "name": "左越障轮开路/短路",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_wheel_lift_error": {
+   "name": "越障辅助轮异常",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "error_drum_telescopic_motor_stuck": {
+   "name": "滚筒伸缩电机卡住",
+   "sound": "0134",
+   "led": {
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/hardware/error",
+   "must_play": true
+  },
+  "dust_box_water_box_in": {
+   "name": "尘盒/水箱装回",
+   "sound": "0420",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "dust_box_water_box_out": {
+   "name": "尘盒/水箱取出",
+   "sound": "0410",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "no_mop_do_task": {
+   "name": "无拖布执行任务",
+   "sound": "0678",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "no_dust_box_water_box_do_task": {
+   "name": "无尘盒/水箱执行任务",
+   "sound": "0350",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "side_brush_stuck_message": {
+   "name": "边刷卡住提示",
+   "sound": "0600",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "mop_in": {
+   "name": "拖布装回",
+   "sound": "0840",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "robot_battery_temperature_error": {
+   "name": "机器人电池温度异常",
+   "sound": "0580",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/robot_monitor",
+   "must_play": true
+  },
+  "config_wifi_begin": {
+   "name": "开始配网",
+   "sound": "0060",
+   "led": {
+    "rgb_led__home": "white_flick",
+    "rgb_led__start": "white_flick",
+    "rgb_led__local_clean": "white_slow_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯慢闪",
+     "effect_id": "white_slow_flick"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": true
+  },
+  "config_wifi_success": {
+   "name": "配网成功",
+   "sound": "0070",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "distribution_network_timeout": {
+   "name": "配网超时",
+   "sound": "0042",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "white_slow_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯慢闪3次",
+     "effect_id": "white_slow_3"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": true
+  },
+  "incorrect_wifi_passwd": {
+   "name": "WiFi密码错误",
+   "sound": "0050",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "white_slow_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯慢闪3次",
+     "effect_id": "white_slow_3"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "wifi_reset": {
+   "name": "WiFi重置",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_flick",
+    "rgb_led__start": "white_flick",
+    "rgb_led__local_clean": "white_slow_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯慢闪",
+     "effect_id": "white_slow_flick"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "wifi_ap_mode": {
+   "name": "WiFi AP模式",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "blue_slow_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "蓝灯慢闪",
+     "effect_id": "blue_slow_flick"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "connection_fail": {
+   "name": "连接失败",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "network_start_ota_upgrade": {
+   "name": "开始OTA升级",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "not_find_wifi_ap_name": {
+   "name": "未找到WiFi名称",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "red_flick_3",
+    "rgb_led__local_clean": "red_flick_3"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "红灯快闪3次",
+     "effect_id": "red_flick_3"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "connect_to_ap_hotpot": {
+   "name": "连接AP热点",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick",
+    "rgb_led__local_clean": "blue_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "蓝灯快闪",
+     "effect_id": "blue_flick"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "net_connect": {
+   "name": "网络连接",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on",
+    "rgb_led__local_clean": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "net_disconnect": {
+   "name": "网络断开",
+   "sound": "",
+   "led": {
+    "rgb_led__local_clean": "white_flick"
+   },
+   "led_names": {
+    "rgb_led__local_clean": {
+     "device": "rgb_led__local_clean",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    }
+   },
+   "topic": "/event/network",
+   "must_play": false
+  },
+  "collect_dust_full": {
+   "name": "尘盒满",
+   "sound": "0811",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/base_station",
+   "must_play": false
+  },
+  "collect_dust_no_fan": {
+   "name": "集尘风机异常",
+   "sound": "0640",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/base_station",
+   "must_play": false
+  },
+  "collect_dust_no_bag": {
+   "name": "无尘袋集尘",
+   "sound": "0810",
+   "led": {
+    "rgb_led__home": "red_flick",
+    "rgb_led__start": "red_flick"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "红灯快闪",
+     "effect_id": "red_flick"
+    }
+   },
+   "topic": "/event/base_station",
+   "must_play": true
+  },
+  "collect_dust_start": {
+   "name": "开始集尘",
+   "sound": "0803",
+   "led": {
+    "rgb_led__home": "all_off",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "关闭",
+     "effect_id": "all_off"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/base_station",
+   "must_play": false
+  },
+  "base_station_collect_dust_frequently": {
+   "name": "基站频繁集尘",
+   "sound": "0820",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/base_station",
+   "must_play": false
+  },
+  "network_config": {
+   "name": "网络配置",
+   "sound": "0041",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/keyboard",
+   "must_play": true
+  },
+  "child_lock_off": {
+   "name": "关闭童锁",
+   "sound": "0560",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/keyboard",
+   "must_play": false
+  },
+  "child_lock_on": {
+   "name": "打开童锁",
+   "sound": "0550",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/keyboard",
+   "must_play": false
+  },
+  "child_lock_is_on": {
+   "name": "童锁已开启",
+   "sound": "0570",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/keyboard",
+   "must_play": false
+  },
+  "clean_control_switch": {
+   "name": "清扫控制开关",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/keyboard",
+   "must_play": false
+  },
+  "back_charger_control_switch": {
+   "name": "回充控制开关",
+   "sound": "",
+   "led": {
+    "rgb_led__home": "white_on",
+    "rgb_led__start": "white_on"
+   },
+   "led_names": {
+    "rgb_led__home": {
+     "device": "回充灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    },
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯常亮",
+     "effect_id": "white_on"
+    }
+   },
+   "topic": "/event/keyboard",
+   "must_play": false
+  },
+  "firmware_upgrade_success": {
+   "name": "固件升级成功",
+   "sound": "0440",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/updater",
+   "must_play": false
+  },
+  "firmware_upgrade_fail": {
+   "name": "固件升级失败",
+   "sound": "0450",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/updater",
+   "must_play": false
+  },
+  "firmware_upgrade_start": {
+   "name": "开始固件升级",
+   "sound": "0430",
+   "led": {
+    "rgb_led__start": "white_flick"
+   },
+   "led_names": {
+    "rgb_led__start": {
+     "device": "电源灯",
+     "effect": "白灯快闪",
+     "effect_id": "white_flick"
+    }
+   },
+   "topic": "/event/updater",
+   "must_play": false
+  },
+  "stop_find_charger": {
+   "name": "停止寻找充电桩",
+   "sound": "0302",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/task_manager",
+   "must_play": false
+  },
+  "stop_clean": {
+   "name": "停止清扫",
+   "sound": "0201",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/task_manager",
+   "must_play": false
+  },
+  "network_manager_reset_tuya_t4": {
+   "name": "涂鸦T4网络重置",
+   "sound": "Q005",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/network_manager",
+   "must_play": true
+  },
+  "network_manager_reset_xiaomi_normal": {
+   "name": "小米网络重置",
+   "sound": "Q005",
+   "led": {},
+   "led_names": {},
+   "topic": "/event/network_manager",
+   "must_play": true
+  }
+ }
+}

@@ -18,6 +18,7 @@ from gui.ai_config_page import AiConfigPage
 from gui.device_page import DevicePage
 from gui.endurance_page import EnduranceCloseFilter, EndurancePage
 from gui.loop_clean_page import LoopCleanPage, LoopCloseFilter
+from gui.real_fault_page import RealFaultPage
 from gui.relocation_page import RelocationPage, RelocCloseFilter
 from gui.recharge_page import RechargePage
 from gui.sdk_setup import ensure_sdk
@@ -204,6 +205,7 @@ class PageNav(QWidget):
                            ("btn_reloc", "重定位测试"),
                            ("btn_recharge", "回充测试"),
                            ("btn_fault", "灯显语音测试"),
+                           ("btn_real_fault", "模拟真实故障"),
                            ("btn_ai", "AI 配置")):
             b = QPushButton(text)
             b.setObjectName("pageTab")
@@ -289,8 +291,8 @@ class PageNav(QWidget):
         btn = {"device": self.btn_device, "endurance": self.btn_endurance,
                "loop": self.btn_loop, "reloc": self.btn_reloc,
                "recharge": self.btn_recharge,
-               "fault": self.btn_fault, "ai": self.btn_ai}.get(
-                   name, self.btn_test)
+               "fault": self.btn_fault, "real_fault": self.btn_real_fault,
+               "ai": self.btn_ai}.get(name, self.btn_test)
         btn.setChecked(True)
 
     def set_running(self, running, source="test"):
@@ -578,6 +580,7 @@ def install_pages(window, test_page):
     window.installEventFilter(
         RelocCloseFilter(reloc_page, parent=window))
     fault_page = device.fault_page
+    real_fault_page = RealFaultPage(device=device, parent=window)
     ai_page = AiConfigPage(parent=window)
     stack = QStackedWidget()
     stack.addWidget(test_page)
@@ -587,11 +590,13 @@ def install_pages(window, test_page):
     stack.addWidget(reloc_page)
     stack.addWidget(recharge_page)
     stack.addWidget(fault_page)
+    stack.addWidget(real_fault_page)
     stack.addWidget(ai_page)
     nav = PageNav()
     window.nav = nav
     pages = {"test": 0, "device": 1, "endurance": 2, "loop": 3,
-             "reloc": 4, "recharge": 5, "fault": 6, "ai": 7}
+             "reloc": 4, "recharge": 5, "fault": 6,
+             "real_fault": 7, "ai": 8}
 
     def show(name):
         idx = pages.get(name, 0)
@@ -611,6 +616,7 @@ def install_pages(window, test_page):
     nav.btn_reloc.clicked.connect(lambda: show("reloc"))
     nav.btn_recharge.clicked.connect(lambda: show("recharge"))
     nav.btn_fault.clicked.connect(lambda: show("fault"))
+    nav.btn_real_fault.clicked.connect(lambda: show("real_fault"))
     nav.btn_ai.clicked.connect(lambda: show("ai"))
     device.connectionChanged.connect(nav.set_device)
     device.connectingChanged.connect(nav.set_connecting)
@@ -623,6 +629,8 @@ def install_pages(window, test_page):
         lambda running: nav.set_running(running, "reloc"))
     recharge_page.runningChanged.connect(
         lambda running: nav.set_running(running, "recharge"))
+    real_fault_page.runningChanged.connect(
+        lambda running: nav.set_running(running, "real_fault"))
     # 灯显语音测试的「批量测试」也点亮同一个运行指示灯
     device.runningChanged.connect(
         lambda running: nav.set_running(running, "fault"))
@@ -637,12 +645,17 @@ def install_pages(window, test_page):
         "reloc": reloc_page.start_btn,
         "recharge": recharge_page.start_btn,
         "fault": device.fault_batch_btn,
+        "real_fault": real_fault_page.start_btn,
     }
 
     def _refresh_test_lock():
         busy = bool(_running_sources)
         for name, btn in _start_btns.items():
             if not busy:
+                if name == "real_fault":
+                    # ★ 模拟真实故障页要等设备就绪探测通过才放开, 不能在这里
+                    #   统一 setEnabled(True) 覆盖掉(2026-12-09 审核)
+                    continue
                 btn.setEnabled(True)
             elif name == "fault" and name in _running_sources:
                 btn.setEnabled(True)       # 「停止批量」不能置灰
@@ -665,6 +678,7 @@ def install_pages(window, test_page):
     _bind_lock("reloc", reloc_page.runningChanged)
     _bind_lock("recharge", recharge_page.runningChanged)
     _bind_lock("fault", device.runningChanged)
+    _bind_lock("real_fault", real_fault_page.runningChanged)
     window.test_lock_state = _running_sources
     window.test_page = test_page
     window.device_page = device
@@ -673,6 +687,7 @@ def install_pages(window, test_page):
     window.reloc_page = reloc_page
     window.recharge_page = recharge_page
     window.fault_page = fault_page
+    window.real_fault_page = real_fault_page
     window.ai_page = ai_page
     window.pages = stack
     window.page_nav = nav

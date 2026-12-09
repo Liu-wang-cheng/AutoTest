@@ -198,8 +198,7 @@ def render_map_png(map_obj, points, out):
         # 白色闪电标志(与页面图标一致)
         draw.polygon(bolt_polygon(cx, cy, r * 0.95), fill=(255, 255, 255))
     draw.text((12, max(6, int(scale * 1.2))),
-              "地图点位图  mapID %s  %dx%d  %.2fm/格  "
-              "含房间分区/禁区/充电桩禁区"
+              "地图点位图  mapID %s  %dx%d  %.2fm/格"
               % (map_obj.get("map_id") or "—", w, h, res),
               font=_map_font(max(18, int(scale * 5))), fill=(31, 41, 55))
     radius = max(10, int(scale * 4))
@@ -376,7 +375,7 @@ def build_report(result, path=None):
     r = 1
     r = header(ws2, r, ["序号", "目标坐标(mm)", "开始时间", "结束时间",
                         "定位耗时", "定位方式", "定位结果", "匹配率",
-                        "重定位误差", "失败原因"])
+                        "目标点偏移量", "失败原因"])
     ws2.row_dimensions[1].height = 22
     for p in result.get("points") or []:
         put(ws2, r, 1, p.get("index"), align="center")

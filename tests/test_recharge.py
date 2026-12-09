@@ -410,6 +410,15 @@ def test_write_recharge_report(tmp_path):
     assert ws.cell(2, idx).value == 2.16
     # 距基站固定 2 位小数显示(1.00 不显示成 1)
     assert ws.cell(2, idx).number_format == "0.00"
+    # 表头/明细全部居中(用户 2026-12-09), 长文本换行, 并冻结表头
+    for c in ws[1]:
+        assert c.alignment.horizontal == "center"
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            assert c.alignment.horizontal == "center"
+            assert c.alignment.vertical == "center"
+            assert c.alignment.wrap_text is True
+    assert ws.freeze_panes is None      # 不冻结表头(用户 2026-12-09)
     assert (tmp_path / "result.json").is_file()
 
 
@@ -666,7 +675,7 @@ def _upload_env(monkeypatch, ids, evict=False):
     monkeypatch.setattr(recharge, "_delete_current_map",
                         lambda *a, **k: True)
     seq = iter(ids)
-    monkeypatch.setattr(recharge, "active_map_id",
+    monkeypatch.setattr(recharge, "active_map_id_raw",
                         lambda st: next(seq, "0"))
     seen = {"evict": 0}
 
@@ -735,7 +744,7 @@ def test_restore_original_map_uploads_backup(monkeypatch):
             return 0
 
     monkeypatch.setattr(recharge, "_ssh_ok", lambda *a, **k: True)
-    monkeypatch.setattr(recharge, "active_map_id", lambda st: state["cur"])
+    monkeypatch.setattr(recharge, "active_map_id_raw", lambda st: state["cur"])
     monkeypatch.setattr(recharge, "_sleep", lambda *a, **k: True)
     monkeypatch.setattr(recharge, "_wait_idle", lambda *a, **k: True)
     monkeypatch.setattr(recharge, "invalidate_shared_map", lambda: None)
@@ -901,7 +910,7 @@ def test_ensure_dedicated_map_falls_back_when_asset_upload_fails(monkeypatch):
                         lambda *a, **k: True)
     monkeypatch.setattr(recharge, "upload_dedicated_asset",
                         lambda ip, log: False)
-    monkeypatch.setattr(recharge, "active_map_id", lambda st: "7")
+    monkeypatch.setattr(recharge, "active_map_id_raw", lambda st: "7")
     monkeypatch.setattr(recharge, "ensure_map_saved", lambda *a, **k: "")
     monkeypatch.setattr(recharge, "pack_dedicated_backup",
                         lambda *a, **k: "/data/dedicated.bkmap")

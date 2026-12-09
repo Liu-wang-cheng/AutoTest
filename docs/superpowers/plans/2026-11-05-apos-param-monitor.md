@@ -1,5 +1,7 @@
 # 设备参数监控（P0）实施计划
 
+**状态:** 已完成（2026-12-08 同步；打包已改为 Nuitka，见 `tools/build_nuitka.py`）
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 AutoTest 顶部新增「设备参数」独立页面，自动扫描/连接机器人，实时读取内部参数与曲线，并接入电量监测与失败快照。

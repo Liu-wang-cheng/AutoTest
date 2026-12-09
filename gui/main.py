@@ -166,9 +166,11 @@ def main():
     _start_memlog()
     _install_crashlog()
     app = QApplication(sys.argv)
-    # 应用显示名(用户 2026-12-04): 任务栏/系统弹窗统一用“AP自动化测试平台”
+    # 应用名(用户 2026-12-04): 任务栏/系统弹窗统一用“AP自动化测试平台”
+    # ★ 不要再 setApplicationDisplayName(): Qt 会把它追加到每个窗口标题后面,
+    #   任务栏/标题栏就会显示成 “...v2.0.56 - AP自动化测试平台”(用户 2026-12-08)。
+    #   applicationName 已足够, applicationDisplayName 默认跟随它。
     app.setApplicationName("AP自动化测试平台")
-    app.setApplicationDisplayName("AP自动化测试平台")
     _force_light_theme(app)
     # 全局字体兜底: 主窗口 QSS 覆盖不到**顶层弹层**(IP 下拉、补全弹窗等),
     # 显式设置应用字体, 保证所有界面都是微软雅黑(用户 2026-11-27)。

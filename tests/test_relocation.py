@@ -433,6 +433,10 @@ def test_relocation_page_shows_map_and_markers(qapp):
     from gui.relocation_page import RelocationPage
     page = RelocationPage(device=None)
     assert page.count_spin.value() == 30          # 点位数可编辑, 默认 30
+    assert page.count_spin.suffix() == ""         # 单位不再塞进输入框
+    assert page.start_btn.text() == "开始测试"
+    assert page.report_btn.text() == "打开报告目录"
+    assert page._report_dir().endswith("重定位测试报告")
     data = parse_map_files(
         bytes([127] * 12), json.dumps(META).encode(), b"")
     page._on_state({"kind": "map", "map": data,
@@ -460,6 +464,61 @@ def test_relocation_page_refreshes_when_robot_map_changes(qapp):
     page._points = [(100, 100)]
     page._on_map_loaded({"map": data, "mapid": "2"})
     assert page._points == [(100, 100)]   # 同一张图刷新时保留点位
+
+
+def test_relocation_long_error_does_not_widen_page(qapp):
+    """读图失败的长错误只换行, 不能把页面/窗口撑出屏幕(用户 2026-12-08)."""
+    from PySide6.QtWidgets import QSizePolicy
+    from gui.relocation_page import RelocationPage
+    page = RelocationPage(device=None)
+    assert page.status.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
+    page.status.setText("读取地图失败：" + "很长的错误信息 " * 40)
+    assert page.status.minimumSizeHint().width() < 100
+    assert page.minimumSizeHint().width() < 900
+
+
+def test_relocation_map_view_size_not_driven_by_scene(qapp):
+    """读图失败清空场景后, 地图控件不能把页面撑大(用户 2026-12-08)."""
+    from PySide6.QtWidgets import QSizePolicy
+    from gui.relocation_page import RelocationPage
+    page = RelocationPage(device=None)
+    assert page.map_view.view.sizePolicy().horizontalPolicy() == \
+        QSizePolicy.Ignored
+    data = parse_map_files(
+        bytes([127] * 12), json.dumps(META).encode(), b"")
+    page.map_view.set_map(data, [(100, 100)])
+    page.map_view.set_map(None, [])
+    assert page.map_view.scene.sceneRect().isEmpty()
+    assert page.map_view.view.sizeHint().width() < 100
+
+
+def test_relocation_page_skips_reload_when_map_token_unchanged(
+        qapp, monkeypatch):
+    """地没变就不要反复下载整包地图, 直接用现有地图(用户 2026-12-08)."""
+    import gui.relocation_page as rp
+    from gui.relocation_page import RelocationPage
+
+    class Dev:
+        connected_ip = "1.2.3.4"
+
+        def shared_stream(self):
+            return object()
+
+    page = RelocationPage(device=Dev())
+    page._map_data = {"width": 1, "height": 1}
+    page._map_token = ("same",)
+    monkeypatch.setattr(rp, "map_token", lambda _st: ("same",))
+    generated = []
+    monkeypatch.setattr(page, "_generate_points",
+                        lambda: generated.append(1))
+
+    page.load_map(with_points=True)
+
+    # token 比对移到工作线程后, 等它跑完再验结果
+    if page.plan_worker is not None:
+        page.plan_worker.wait(3000)
+    qapp.processEvents()
+    assert generated == [1]          # 复用现有地图重新生成点位(不再下载整包)
 
 
 def test_relocation_page_skips_map_refresh_while_running(qapp, monkeypatch):

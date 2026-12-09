@@ -1,19 +1,23 @@
 # -*- coding: utf-8 -*-
 """重定位测试页：自动生成的目标点位地图(点位可编辑), 结果用标记颜色表示。"""
+import os
 import threading
 import time
 
 from PySide6.QtCore import (QEvent, QObject, QPointF, QRectF, Qt, QThread,
-                            QTimer, Signal)
-from PySide6.QtGui import (QBrush, QColor, QFont, QPainter, QPen, QPixmap,
-                           QPolygonF)
+                            QTimer, QUrl, Signal)
+from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QPainter,
+                           QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem,
                                QGraphicsPolygonItem, QGraphicsScene,
                                QGraphicsView, QHBoxLayout, QLabel,
                                QMessageBox, QPlainTextEdit, QPushButton,
-                               QSpinBox, QSplitter, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QSplitter,
+                               QVBoxLayout, QWidget)
 
-from core.apos.map_data import NO_MAP_MESSAGE, fetch_map_isolated
+from core import driver
+from core.apos.map_data import (NO_MAP_MESSAGE, fetch_map_isolated,
+                                map_token)
 from core.apos.test_runtime import pick_shared_io
 from core.endurance import _acquire_lock, _release_lock
 from core.relocation import (NAV_RETRIES, NAV_TIMEOUT_S, POINT_COUNT,
@@ -56,6 +60,11 @@ class RelocMapView(QWidget):
         self.view.setRenderHint(QPainter.Antialiasing, True)
         self.view.setRenderHint(QPainter.TextAntialiasing, True)
         self.view.setBackgroundBrush(QColor("#0f172a"))
+        # ★ QGraphicsView 的 sizeHint 会随场景内容变成 600x554, 读图失败/清空
+        #   场景后仍保持这个大尺寸, 把页面撑大(用户 2026-12-08)。忽略它的
+        #   sizeHint, 让视图始终填满布局给的空间, 界面尺寸不随读图结果变化。
+        self.view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.view.setMinimumSize(240, 160)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.view)
@@ -71,6 +80,11 @@ class RelocMapView(QWidget):
         self._markers = {}
         self._editable = bool(editable)
         if not data:
+            # 清空场景时把坐标系也复位, 视图尺寸由布局决定(不跟着内容膨胀)
+            self._rect = QRectF()
+            self._w = self._h = 0
+            self.scene.setSceneRect(QRectF())
+            self.view.resetTransform()
             return
         img = self._decorate_map(data, render_base(data))
         # ★ 3 倍高分辨率底图(用户 2026-12-01: 地图糊): 原来 1 格 1 像素的位图
@@ -310,16 +324,30 @@ class RelocMapWorker(QThread):
     """读取机器人当前地图(完整地图: 栅格 + 房间分区 + 禁区)。"""
 
     loaded = Signal(dict)
+    unchanged = Signal(dict)     # 轻量 token 未变, 不重复下载整包
     failed = Signal(str)
 
-    def __init__(self, ip, parent=None, peer=None, stream=None):
+    def __init__(self, ip, parent=None, peer=None, stream=None,
+                 prev_token=None):
         super().__init__(parent)
         self._ip = ip
         self._peer = peer
         self._shared = stream
+        self._prev_token = prev_token
 
     def run(self):
         try:
+            # ★ token 也要在工作线程算(用户 2026-12-09 审核): map_token 里有
+            #   GetMapInfo 服务调用和多次读文件, 放 UI 线程会卡住界面。
+            token = None
+            if self._shared is not None:
+                try:
+                    token = map_token(self._shared)
+                except Exception:
+                    token = None
+            if self._prev_token and token and token == self._prev_token:
+                self.unchanged.emit({"token": token})
+                return
             # ★ 用户 2026-12-01 闪退排查: 统一走 fetch_map_isolated ——
             #   跨页面串行读取; 有共享推流时直接复用它(不再停流/另开会话),
             #   最近一次结果在 TTL 内复用, 不会和回调线程并发。
@@ -329,7 +357,7 @@ class RelocMapWorker(QThread):
             meta = (map_data or {}).get("meta") or {}
             mapid = str(areas.get("mapId") or meta.get("map_id")
                         or meta.get("mapID") or "")
-            self.loaded.emit({"map": map_data, "mapid": mapid})
+            self.loaded.emit({"map": map_data, "mapid": mapid, "token": token})
         except Exception as e:
             self.failed.emit(str(e))
 
@@ -356,7 +384,6 @@ class RelocationPage(QWidget):
         self.count_spin = QSpinBox()
         self.count_spin.setRange(1, 100)
         self.count_spin.setValue(POINT_COUNT)
-        self.count_spin.setSuffix(" 点")
         self.count_spin.valueChanged.connect(self._on_count_changed)
         head.addWidget(self.count_spin)
         self.plan_btn = QPushButton("生成点位")
@@ -366,18 +393,29 @@ class RelocationPage(QWidget):
         self.plan_btn.clicked.connect(self.plan_map)
         head.addWidget(self.plan_btn)
         head.addSpacing(8)
-        self.start_btn = QPushButton("开始")
+        self.start_btn = QPushButton("开始测试")
         self.start_btn.setObjectName("runBtn")
         self.start_btn.clicked.connect(self.start)
         self.stop_btn = QPushButton("停止")
         self.stop_btn.setObjectName("chipBtn")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop)
+        self.report_btn = QPushButton("打开报告目录")
+        self.report_btn.setObjectName("chipBtn")
+        self.report_btn.setToolTip("打开重定位测试报告目录")
+        self.report_btn.clicked.connect(self._open_report_dir)
         head.addSpacing(10)
         head.addWidget(self.start_btn)
         head.addWidget(self.stop_btn)
+        head.addSpacing(6)
+        head.addWidget(self.report_btn)
         self.status = QLabel("")
         self.status.setStyleSheet("color:#475569;font-size:11px;")
+        # ★ 读图失败时错误信息很长, QLabel 不换行会把整页/窗口撑得比屏幕还宽
+        #   (用户 2026-12-08)。让状态栏在剩余宽度内换行, 不参与最小宽度计算。
+        self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status.setMinimumWidth(0)
         head.addWidget(self.status, 1)
         root.addLayout(head)
 
@@ -401,6 +439,8 @@ class RelocationPage(QWidget):
         self._map_ip = ""
         self._map_mapid = ""      # 当前显示地图的 mapID(变化时清旧点位)
         self._loading_ip = ""
+        self._map_token = None    # 轻量地图标识: 没变化就不重复加载整包
+        self._last_report_dir = ""   # 最近一次重定位测试的报告目录
         self._pending_points = False
         self._plan_user = False
         self.plan_worker = None
@@ -528,23 +568,34 @@ class RelocationPage(QWidget):
         if not ip:
             self.status.setText("未连接扫地机，无法读取地图")
             return
-        self._plan_user = bool(user)
-        self._pending_points = bool(with_points)
-        self._loading_ip = ip
-        self.plan_btn.setEnabled(False)
-        self.status.setText("正在读取地图…")
         shared = None
         try:
             if self.device is not None:
                 shared = self.device.shared_stream()
         except Exception:
             shared = None
+        # ★ 地图没更新就不重复下载整包(用户 2026-12-08): token 在工作线程里比,
+        #   UI 线程不再同步调 map_token(2026-12-09 审核)。
+        self._plan_user = bool(user)
+        self._pending_points = bool(with_points)
+        self._loading_ip = ip
+        self.plan_btn.setEnabled(False)
+        self.status.setText("正在读取地图…")
         self.plan_worker = RelocMapWorker(ip, parent=self, peer=self.device,
-                                          stream=shared)
+                                          stream=shared,
+                                          prev_token=self._map_token)
         self.plan_worker.loaded.connect(self._on_map_loaded)
+        self.plan_worker.unchanged.connect(self._on_map_unchanged)
         self.plan_worker.failed.connect(self._on_plan_failed)
         self.plan_worker.finished.connect(self._on_plan_done)
         self.plan_worker.start()
+
+    def _on_map_unchanged(self, _ev):
+        """地图 token 没变: 不重读整包, 需要时按现有地图重新生成点位."""
+        if getattr(self, "_pending_points", False):
+            self._generate_points()
+        else:
+            self.status.setText("地图未变化，沿用当前地图")
 
     def plan_map(self):
         """生成点位: 先重读地图(带 token 缓存), 再按当前地图生成点位."""
@@ -560,6 +611,8 @@ class RelocationPage(QWidget):
         self._map_data = ev.get("map")
         self._map_ip = self._loading_ip or self._ip()
         self._map_mapid = new_mapid or old_mapid
+        # token 由工作线程算好带回, 这里不再同步访问设备
+        self._map_token = ev.get("token")
         self._append_log("[地图] 已加载 mapID %s (%sx%s)"
                          % (ev.get("mapid") or "?",
                             (self._map_data or {}).get("width"),
@@ -596,6 +649,8 @@ class RelocationPage(QWidget):
                          % len(self._points))
 
     def _on_plan_failed(self, msg):
+        # 读失败/地图被删: 清 token, 下次进入页面要重新尝试
+        self._map_token = None
         if str(msg or "").strip() == NO_MAP_MESSAGE:
             self.status.setText(NO_MAP_MESSAGE)
             if self._plan_user:
@@ -619,6 +674,7 @@ class RelocationPage(QWidget):
             self._points = []
             self._map_data = None
             self._map_mapid = ""
+            self._map_token = None
             self.map_view.set_map(None, [])
         # ★ 同一台设备重连后地图也可能已变(重新建图): 一律刷新
         self.load_map()
@@ -637,6 +693,26 @@ class RelocationPage(QWidget):
         self.status.setText("点 %d 已调整: (%d, %d)mm"
                             % (idx + 1, x_mm, y_mm))
 
+    def _report_dir(self):
+        """最近一次报告目录; 还没跑过就用重定位报告根目录."""
+        if self._last_report_dir and os.path.isdir(self._last_report_dir):
+            return self._last_report_dir
+        return os.path.join(driver.BASE_DIR, "reports",
+                            driver.REPORT_SUBDIRS["reloc"])
+
+    def _open_report_dir(self):
+        """打开重定位测试报告目录(与灯显/续航页一致, 用户 2026-12-09)."""
+        d = self._report_dir()
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        if os.path.isdir(d):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+            self._append_log("[报告] 已打开目录: %s" % d)
+        else:
+            self._append_log("[提示] 报告目录不存在: %s" % d)
+
     def _on_done(self, ok, summary, base):
         # 测试可能换过/重存过地图, 清掉跨页面地图缓存, 下次预览读最新的
         try:
@@ -652,6 +728,7 @@ class RelocationPage(QWidget):
         self.status.setText(summary)
         self.runningChanged.emit(False)
         if base:
+            self._last_report_dir = base
             self._append_log("[报告] %s" % base)
 
 

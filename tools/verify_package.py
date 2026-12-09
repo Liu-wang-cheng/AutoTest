@@ -95,6 +95,7 @@ _REQUIRED_RESOURCES = (
     ("pypinyin/pinyin_dict.json", "拼音词典"),
     ("config/locators.yaml", "定位器配置"),
     ("config/config.example.yaml", "配置模板"),
+    ("config/fault_events/robot_onboard_ui.json", "机器人事件库基线"),
     # ★ APOS SDK 随包默认携带(用户 2026-11-27): 少了它首次连设备会弹 SDK 配置,
     #   而厂商新版 AposSdkHelp.py 已加密, 现场无法再提取 license。
     ("apos/libapos_client.dll", "APOS 客户端 DLL"),

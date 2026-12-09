@@ -39,6 +39,11 @@ _SEED_FILES = (
     ("assets/recharge/recharge_dedicated.bkmap",
      "assets/recharge/recharge_dedicated.bkmap"),
 )
+#: 机器人事件库(用户 2026-12-08: "要放工具里, 跟着工具走并更新")
+#: ★ 不能只走 _SEED_FILES 的"缺才补": 那样新版本带来的事件永远到不了老安装。
+#:   这里做**只增不减**的合并 —— 包里的新事件补进去, 本地已有的(可能刚从真机读到,
+#:   语音/灯效更新)一律不动; 事件库因此既跟着工具发版, 又随每次连接机器人更新。
+_EVENT_LIBRARY = "config/fault_events/robot_onboard_ui.json"
 #: 默认用户数据的**目录**(逐文件"缺才补"): 用例与模板随包带一套默认的,
 #: 本地没有的文件解压出来当默认值, 本地已有的**绝不覆盖** —— 更新/重装都
 #: 不会动用户改过的用例与模板(用户要求 2026-09-24)。
@@ -241,6 +246,14 @@ def ensure_data_dirs(app_dir=None, data_dir=None):
         except OSError as e:
             log.warning(f"[初始化] 复制 {rel_dst} 失败(忽略): {e}")
 
+    # 机器人事件库: 首次运行整个铺出; 已有库只补包里新增的事件, 本地已有的
+    # (通常刚从真机读到, 语音号/灯效更准)不覆盖
+    try:
+        if _merge_event_library(src_root, dst_root):
+            seeded.append(_EVENT_LIBRARY)
+    except Exception as e:
+        log.warning(f"[初始化] 合并机器人事件库失败(忽略): {e}")
+
     # 默认用例/模板: 逐文件"缺才补" —— 用户删了某个默认用例, 下次启动会回来;
     # 用户改过的文件永不被覆盖
     for rel_dir in _SEED_DIRS:
@@ -266,6 +279,55 @@ def ensure_data_dirs(app_dir=None, data_dir=None):
     if seeded:
         log.info(f"[初始化] 首次运行, 已铺出: {', '.join(seeded)}")
     return seeded
+
+
+def _merge_event_library(src_root, dst_root):
+    """把包里的事件库合并到数据目录; 返回是否写了文件。
+
+    规则(用户 2026-12-08 "事件库跟着工具走并更新"):
+      - 本地没有 -> 整份铺出;
+      - 本地已有 -> **只补**包里多出来的事件, 同名的本地值(刚从真机读到的语音号/
+        灯效)保持不动;
+      - 任一方 JSON 损坏 -> 什么都不做(不拿默认库覆盖用户可能手工改过的文件)。
+    """
+    import json
+    src = os.path.join(src_root, _EVENT_LIBRARY)
+    dst = os.path.join(dst_root, _EVENT_LIBRARY)
+    if not os.path.isfile(src):
+        return False
+    try:
+        with open(src, encoding="utf-8") as f:
+            shipped = json.load(f)
+    except (OSError, ValueError):
+        return False
+    shipped_events = shipped.get("events") if isinstance(shipped, dict) else None
+    if not isinstance(shipped_events, dict):
+        return False
+
+    if not os.path.exists(dst):
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        return True
+
+    try:
+        with open(dst, encoding="utf-8") as f:
+            local = json.load(f)
+    except (OSError, ValueError):
+        return False
+    local_events = local.get("events") if isinstance(local, dict) else None
+    if not isinstance(local_events, dict):
+        return False
+    added = [name for name in shipped_events if name not in local_events]
+    if not added:
+        return False
+    for name in added:
+        local_events[name] = shipped_events[name]
+    tmp = dst + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(local, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, dst)
+    log.info(f"[初始化] 机器人事件库补充 {len(added)} 个事件")
+    return True
 
 
 def _ensure_update_section(cfg_path):

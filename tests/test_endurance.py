@@ -187,6 +187,89 @@ def test_fault_event_from_log_line_formats():
     assert fault_event_from_log_line("normal clean log") == ""
 
 
+def test_parse_onboard_ui_builds_expect():
+    """机器人 onboard_ui.json → 事件期望配置(语音号/灯效/中文名)."""
+    from core.apos.faults import parse_onboard_ui
+    data = {"property_set": {"event_map": {
+        "/hardware/error": [
+            {"event": "error_fan_stuck", "beep_action": "0640",
+             "must_play": True, "rgb_ui_show": {}},
+            {"event": "error_drop", "beep_action": "0741",
+             "must_play": True,
+             "rgb_ui_show": {"rgb_led__home": "all_off",
+                             "rgb_led__start": "red_flick"}},
+        ],
+        "/event/onboard_ui": [
+            {"event": "clean_start", "must_play": True},   # 无语音/灯效 → 跳过
+            {"event": "between_10per_and_20per_charging_power",
+             "rgb_ui_show": {"rgb_led__start": "red_breathing"}},
+            {"event": "work_status_charging", "must_play": False,
+             "rgb_ui_show": {"rgb_led__start": "white_on"}},
+        ],
+    }}}
+    exp = parse_onboard_ui(data)
+    assert exp["error_fan_stuck"]["sound"] == "0640"
+    assert exp["error_fan_stuck"]["name"] == "风机卡住"
+    assert exp["error_drop"]["led"]["rgb_led__start"] == "red_flick"
+    assert exp["error_drop"]["led_names"]["rgb_led__home"]["effect"] == "关闭"
+    assert exp["work_status_charging"]["name"] == "充电中"
+    # 电量显示类事件过滤掉; 无语音/灯效的动作事件也跳过
+    assert "clean_start" not in exp
+    assert "between_10per_and_20per_charging_power" not in exp
+    from core.apos.faults import event_name
+    assert event_name("drainage_water_without_base_station_tray") == \
+        "基站托盘缺失排水"
+
+
+def test_robot_event_config_cache_roundtrip(monkeypatch, tmp_path):
+    """机器人事件配置要落盘到本机事件库, 重启/未连接时仍可用."""
+    import os
+    import core.driver as drv
+    from core.apos import faults
+    monkeypatch.setattr(drv, "BASE_DIR", str(tmp_path))
+    exp = {"error_fan_stuck": {"name": "风机卡住", "sound": "0640",
+                               "led": {}, "led_names": {}}}
+    path = faults.save_robot_event_config(exp, {"model": "X"})
+    assert os.path.isfile(path)
+    assert faults.load_cached_robot_event_config() == exp
+
+
+def test_load_robot_event_config_falls_back_paths(monkeypatch):
+    """老固件把配置放 /tmp/approm 时也要能读到."""
+    import json
+    import core.apos.map_data as md
+    from core.apos import faults
+
+    payload = json.dumps({"property_set": {"event_map": {
+        "/hardware/error": [{"event": "error_fan_stuck",
+                             "beep_action": "0640", "must_play": True,
+                             "rgb_ui_show": {}}]}}})
+    calls = []
+
+    class _Out:
+        def __init__(self, text):
+            self._text = text
+
+        def read(self):
+            return self._text.encode()
+
+    class _Client:
+        def exec_command(self, cmd, timeout=8):
+            calls.append(cmd)
+            if "/tmp/approm/config/onboard_ui.json" in cmd:
+                return None, _Out(payload), _Out("")
+            return None, _Out(""), _Out("No such file")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(md, "_connect",
+                        lambda ip, timeout: (_Client(), None))
+    exp = faults.load_robot_event_config("1.2.3.4")
+    assert exp["error_fan_stuck"]["sound"] == "0640"
+    assert any("/tmp/approm" in c for c in calls)
+
+
 def test_fault_events_in_lines_common_helper():
     """故障事件批量提取(去重、保序), 重定位/回充共用."""
     from core.apos.faults import fault_events_in_lines

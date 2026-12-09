@@ -635,9 +635,10 @@ def rows_from_catalog(items, catalog):
         note = f"PRD：{meaning}\n（{qtext}）"
         if final != qid_int:
             note += f"；复用语音{fmt_label(final)}"
+        # ★ 未找到对应事件的状态只放「中文名」列, 不写进备注:
+        #   备注是 PRD 内容, 混进状态后双击编辑/报告里都显得像被覆盖了
+        #   (用户 2026-12-08)
         notes = [note]
-        if pick is None:
-            notes.append("未找到对应事件")
         row = {
             "qid": qtext,
             "event": str((pick or {}).get("event") or ""),
@@ -838,6 +839,28 @@ def _anthropic_headers(api_key):
     return headers
 
 
+def relay_error_message(status, detail, model):
+    """中转站错误 → 可操作的提示。
+
+    ★ 2026-12-08 实测: 中转站 `/models` 会列出所有模型(含 `[1m]` 变体), 但真正
+      调用时才按 **API Key 所属分组**找上游账号; 分组没配这个模型就返回
+      404 `model_not_found`。光看 "HTTP 404" 很像地址写错, 必须点明是模型权限问题。
+    """
+    msg = str(detail or "").strip()[:300]
+    low = msg.lower()
+    model_missing = "model" in low and (
+        "not supported" in low or "model_not_found" in low
+        or "model not found" in low or "not found" in low
+        or "does not exist" in low)
+    if model_missing:
+        return (
+            f"中转站返回 HTTP {status}：模型「{str(model or '').strip()}」"
+            f"不在当前 API Key 所属分组的可用范围内。请改用该分组支持的模型"
+            f"（可在「AI 配置」里查询模型列表），或联系中转站管理员把该模型"
+            f"加入当前分组。中转站原文：{msg}")
+    return f"中转站返回 HTTP {status}：{msg}"
+
+
 def _call_claude(base_url, api_key, model, messages, timeout, max_tokens):
     """Anthropic Messages API：system 单独字段，返回 content 块列表。"""
     import requests
@@ -857,8 +880,8 @@ def _call_claude(base_url, api_key, model, messages, timeout, max_tokens):
         # 该中转站只有 OpenAI 兼容入口时自动回退
         return None
     if resp.status_code >= 400:
-        raise RuntimeError(f"中转站返回 HTTP {resp.status_code}："
-                           f"{resp.text[:300]}")
+        raise RuntimeError(relay_error_message(
+            resp.status_code, resp.text, model))
     try:
         data = resp.json()
     except Exception:
@@ -936,8 +959,8 @@ def call_relay(base_url, api_key, model, messages, timeout=DEFAULT_TIMEOUT,
     resp = requests.post(_endpoint(base_url), headers=headers,
                          json=payload, timeout=timeout)
     if resp.status_code >= 400:
-        detail = resp.text[:300]
-        raise RuntimeError(f"中转站返回 HTTP {resp.status_code}：{detail}")
+        raise RuntimeError(relay_error_message(
+            resp.status_code, resp.text, model))
     try:
         data = resp.json()
     except Exception:

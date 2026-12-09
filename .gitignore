@@ -29,6 +29,10 @@ dist_nuitka/
 # 临时示例/预览产物(用户 2026-11-05: 统一生成在这里, 清理时整个目录删掉即可)
 .scratch/
 
+# 本机逆向分析产物(不随工具发版)
+ghidra_proj/
+ghidra_scripts/
+
 # APOS SDK(DLL + license) —— 用户 2026-11-27 决定改为**随包默认携带**:
 # 厂商新版 AposSdkHelp.py 已 TSD 加密, 无法再提取 license; 新装用户也没有旧
 # apos\license.dat 可复用。因此 apos/ 必须入库, 由 AutoTest.spec 打进载荷,

@@ -502,15 +502,20 @@ class UploadStream:
           回调, 而回调解析要拿 _api_lock —— 持锁发送会和回调互等(SDK 会卡住
           到超时)。SDK 调用本身已由进程级 _SDK_LOCK 串行化。
         """
-        if not self.running:
-            return -1
-        try:
-            if self._api is None or self._handle <= 0:
+        # ★ 必须持 _life 覆盖"检查句柄 + 调 SDK"整个过程(用户 2026-12-09):
+        #   模拟结束重启机器人 app 时会话会被重建, 看门狗线程 DeInit 后旧句柄
+        #   已失效; 这里只检查不加锁会和 DeInit 并发, 向已释放会话发事件会
+        #   直接把 libapos_client 的堆写坏(0xc0000374 闪退)。
+        with self._life:
+            if not self.running:
                 return -1
-            return int(self._api[0].AposSdkSendEvent(
-                self._handle, str(event_id).encode("utf-8"), 0))
-        except Exception:
-            return -1
+            try:
+                if self._api is None or self._handle <= 0:
+                    return -1
+                return int(self._api[0].AposSdkSendEvent(
+                    self._handle, str(event_id).encode("utf-8"), 0))
+            except Exception:
+                return -1
 
     def send_binpack_event(self, event_id, params=None):
         """发带参数的事件（APOS 事件载荷就是 BinPack）。

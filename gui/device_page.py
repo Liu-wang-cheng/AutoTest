@@ -152,6 +152,23 @@ class _VoiceCheckWorker(QThread):
             self.failed.emit(str(e))
 
 
+class _RobotEventConfigWorker(QThread):
+    """后台 SSH 读取机器人内部灯显语音配置(onboard_ui.json)。"""
+    done = Signal(object, str)      # (expect, ip)
+    failed = Signal(str)
+
+    def __init__(self, host, parent=None):
+        super().__init__(parent)
+        self._host = host
+
+    def run(self):
+        try:
+            expect = faults.load_robot_event_config(self._host)
+            self.done.emit(expect, self._host)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
 class _AiPrdWorker(QThread):
     """后台调用 AI 解析 PRD(不卡界面)。"""
     done = Signal(object)
@@ -227,6 +244,31 @@ def _default_settings():
 
 def _is_pytest():
     return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+class _PrdTranslateWorker(QThread):
+    """后台把非中文的 PRD 场景说明翻译成中文(不卡界面)。
+
+    ★ 以前只在点「批量测试」时同步翻译, 解析完界面上韩文/英文备注要等很久
+      才变中文(用户 2026-12-08 反馈 0930); 现在解析完和进入页面时都后台补。
+    """
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, texts, cfg, parent=None):
+        super().__init__(parent)
+        self._texts = list(texts)
+        self._cfg = dict(cfg)
+
+    def run(self):
+        try:
+            res = ai_prd.translate_texts(
+                self._texts, self._cfg["base_url"],
+                self._cfg.get("api_key", ""), self._cfg["model"],
+                timeout=60)
+            self.done.emit(res or {})
+        except Exception as e:
+            self.failed.emit(str(e))
 
 
 class ScanThread(QThread):
@@ -498,18 +540,23 @@ class _SendEventWorker(QThread):
     """
     done = Signal(bool, float)
 
-    def __init__(self, service, topic, event, key="", parent=None):
+    def __init__(self, service, topic, event, key="", params=None,
+                 parent=None):
         super().__init__(parent)
         self._service = service
         self._topic = topic
         self._event = event
         self._key = key
+        self._params = dict(params or {})
 
     def run(self):
         started = time.time()
         try:
             if self._key:
                 ok = bool(self._service.simulate_fault(self._key))
+            elif self._params:
+                ok = bool(self._service.post_event(
+                    self._topic, self._event, params=self._params))
             else:
                 ok = bool(self._service.post_event(self._topic, self._event))
         except Exception:
@@ -557,6 +604,100 @@ class _BilingualPopupDelegate(QStyledItemDelegate):
         ident = str(index.data(Qt.UserRole) or "")
         if ident and f"（{ident}）" not in option.text:
             option.text = f"{option.text}（{ident}）"
+
+
+#: 事件搜索候选项里存中文名的角色(UserRole 已被事件标识占用)
+_EVENT_NAME_ROLE = Qt.UserRole + 1
+#: 搜索匹配用的合并文本「中文名 event」—— 输入中文或英文都能命中
+_EVENT_SEARCH_ROLE = Qt.UserRole + 2
+
+
+class _EventSearchDelegate(QStyledItemDelegate):
+    """事件搜索弹层显示「完整事件名（中文名）」; 输入框里仍显示事件标识。"""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        ident = str(index.data(Qt.UserRole) or option.text)
+        name = str(index.data(_EVENT_NAME_ROLE) or "")
+        if name and name != ident:
+            option.text = f"{ident}（{name}）"
+
+
+class _EventSearchCombo(WrappedCombo):
+    """未匹配行的事件输入框: 输入中文按包含匹配候选事件(用户 2026-12-08)。
+
+    ★ 完整事件清单**首次聚焦/展开时才装载**: PRD 表可能有一百多行未匹配,
+      每行都塞 300 个候选项会把建表拖慢好几秒; 这里空框先摆着, 用到才填。
+    """
+
+    def __init__(self, loader, parent=None):
+        super().__init__(parent)
+        self._loader = loader
+        self._loaded = False
+        self.setInsertPolicy(QComboBox.NoInsert)
+        self.set_text_alignment(Qt.AlignCenter)
+        le = self.lineEdit()
+        if le is not None:
+            le.setPlaceholderText("输入中文搜索事件…")
+            le.installEventFilter(self)
+        comp = QCompleter(self.model(), self)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchContains)
+        comp.setCompletionMode(QCompleter.PopupCompletion)
+        comp.setMaxVisibleItems(12)
+        # 中英文都能匹配: 角色值是「中文名 event」, MatchContains 任一子串即可;
+        # 弹层再用 delegate 显示「中文（event）」
+        comp.setCompletionRole(_EVENT_SEARCH_ROLE)
+        comp.popup().setItemDelegate(_EventSearchDelegate(comp.popup()))
+        self.setCompleter(comp)
+        self.view().setItemDelegate(_EventSearchDelegate(self.view()))
+
+    def _ensure_loaded(self):
+        if self._loaded:
+            return
+        self._loaded = True
+        popup_w = 0
+        self.blockSignals(True)
+        try:
+            for ev, name in self._loader():
+                ev = str(ev or "").strip()
+                if not ev:
+                    continue
+                self.addItem(ev, ev)
+                i = self.count() - 1
+                self.setItemData(i, str(name or ev), _EVENT_NAME_ROLE)
+                self.setItemData(i, f"{name or ev} {ev}",
+                                 _EVENT_SEARCH_ROLE)
+                self.setItemData(i, f"{ev}（{name or ev}）", Qt.ToolTipRole)
+            # ★ addItem 会自动选中第 0 项; 这里必须清掉, 否则空框一聚焦就
+            #   显示成第一个事件, 看起来像已经选中了(实际上用户没选)
+            self.setCurrentIndex(-1)
+            # 完整事件名可能很长: 弹层按最长候选撑宽, 避免显示不全
+            fm = self.fontMetrics()
+            popup_w = max(
+                (fm.horizontalAdvance(self.itemText(k)) + fm.horizontalAdvance(
+                    str(self.itemData(k, _EVENT_NAME_ROLE) or "")) + 30
+                 for k in range(self.count())), default=0)
+        finally:
+            self.blockSignals(False)
+        if popup_w:
+            comp = self.completer()
+            if comp is not None:
+                comp.popup().setMinimumWidth(min(popup_w + 40, 760))
+        self._sync_wrap()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.lineEdit() and ev.type() == QEvent.FocusIn:
+            self._ensure_loaded()
+        return super().eventFilter(obj, ev)
+
+    def mousePressEvent(self, ev):
+        self._ensure_loaded()
+        super().mousePressEvent(ev)
+
+    def showPopup(self):
+        self._ensure_loaded()
+        super().showPopup()
 
 
 class _WrapAnywhereDelegate(QStyledItemDelegate):
@@ -1155,6 +1296,9 @@ class DevicePage(QWidget):
         self._prd_audit_run_id = 0
         self._voice_check_worker = None
         self._voice_check_result = None
+        self._robot_cfg_worker = None
+        self._robot_cfg_ip = ""
+        self._robot_cfg_cached = False
         self._prd_catalog = None
         mem_path = None
         try:
@@ -1276,12 +1420,29 @@ class DevicePage(QWidget):
         log_bar.sliderMoved.connect(self._log_user_scrolled)
         log_bar.actionTriggered.connect(self._log_user_scrolled)
         path = str(self.settings.value("apos/fault_event_config", "") or "")
+        loaded = False
         if path:
-            self._load_fault_config(path, quiet=True)
+            loaded = self._load_fault_config(path, quiet=True)
+        # ★ 手动配置路径失效时也要回退到机器人事件库缓存, 否则事件下拉为空
+        #   (2026-12-09 审核)
+        if not loaded and not self._fault_expect and not _is_pytest():
+            # 没有手动 AP 配置时, 用上次从机器人保存的事件库(未连接也能识别事件)
+            cached = faults.load_cached_robot_event_config()
+            if cached:
+                self._fault_expect = cached
+                self._robot_cfg_cached = True
+                self._refresh_fault_event_combo()
+                self._show_file_hint(self.fault_cfg_label, "机器人配置缓存")
+                self.fault_verdict.setText(
+                    "已加载机器人事件库缓存（%d 个事件）" % len(cached))
+                self.fault_verdict.setStyleSheet(
+                    "color:#64748b;font-size:12px;")
         self._load_prd_rows()
         self._refresh_fault_picks()
         self.connectionChanged.connect(self._on_connection_changed)
         self.connectingChanged.connect(self._on_connecting_changed)
+        if getattr(self, "_connected", False):
+            QTimer.singleShot(0, self._load_robot_event_config_async)
 
     def _on_connection_changed(self, connected, _label=""):
         """连接状态变了: 刷新 IP 列表, 并把过期的连接提示改成当前状态。
@@ -1291,6 +1452,8 @@ class DevicePage(QWidget):
         """
         if not connected:
             return
+        # 连上后自动读取机器人内部灯显语音配置(优先于手动 AP 配置)
+        self._load_robot_event_config_async()
         text = self.fault_status.text().strip()
         if not text or not self._is_connect_status(text):
             return
@@ -1392,9 +1555,10 @@ class DevicePage(QWidget):
         """
         expect = self._fault_expect or {}
         if expect:
+            items = self._triggerable_expect_items()
             return [{"event": ident,
                      "name": faults.event_name(ident, expect)}
-                    for ident in sorted(expect)]
+                    for ident, _info in items]
         out = []
         seen = set()
         for p in faults.presets(None):
@@ -2011,6 +2175,8 @@ class DevicePage(QWidget):
                          if getattr(self, "_prd_parse_used_ai", False)
                          else [])
         self._save_prd_rows()
+        # 解析完就补非中文备注的翻译(0930 等韩文/英文场景), 不用等批量测试
+        self._translate_prd_notes_async()
         self._fault_log_line(
             f"AI 解析完成：{len(self._prd_rows)} 个 PRD 语音事件，"
             f"已整合进学习库 {len(audit_entries)} 条新映射，"
@@ -2095,12 +2261,21 @@ class DevicePage(QWidget):
             table.setCellWidget(i, 0, host)
         else:
             ev = str(row.get("event") or "")
-            info = (self._fault_expect or {}).get(ev) or {}
-            item = QTableWidgetItem(ev)
-            item.setToolTip(self._event_tip(
-                ev, info.get("name") or row.get("name")))
-            item.setTextAlignment(Qt.AlignCenter)
-            table.setItem(i, 0, item)
+            if not ev:
+                # 未找到对应事件: 给一个可输入中文的搜索框, 从全部事件里挑
+                # (用户 2026-12-08); 候选项按中文名包含匹配, 弹层中英对照
+                ev_combo = self._make_event_search_combo()
+                ev_combo.wrapHeightChanged.connect(
+                    lambda r=i: QTimer.singleShot(
+                        0, lambda: table.resizeRowToContents(r)))
+                table.setCellWidget(i, 0, _CenteredCell(ev_combo, table))
+            else:
+                info = (self._fault_expect or {}).get(ev) or {}
+                item = QTableWidgetItem(ev)
+                item.setToolTip(self._event_tip(
+                    ev, info.get("name") or row.get("name")))
+                item.setTextAlignment(Qt.AlignCenter)
+                table.setItem(i, 0, item)
         type_combo = NoWheelComboBox()
         type_combo.addItems(list(ai_prd.KIND_OPTIONS))
         kind = ai_prd.normalize_kind(row.get("kind"), row.get("event"),
@@ -2171,6 +2346,9 @@ class DevicePage(QWidget):
         self._prd_filling = True
         table.blockSignals(True)
         table.setRowCount(len(rows))
+        # ★ 整个分批构建期间关闭重绘: 以前每 20 行就 repaint 一次, 123 行要
+        #   反复布局/绘制 7 遍(首次进页面卡顿的主要来源); 建完再一次性显示。
+        table.setUpdatesEnabled(False)
         table.setVisible(True)
         options = self._led_options()
         pos = {"i": 0}
@@ -2180,11 +2358,8 @@ class DevicePage(QWidget):
             if token != getattr(self, "_prd_chunk_token", 0):
                 return
             end = min(pos["i"] + chunk, len(rows))
-            table.setUpdatesEnabled(False)
             for i in range(pos["i"], end):
                 self._fill_prd_row(table, i, rows[i], options)
-            table.setUpdatesEnabled(True)
-            table.viewport().update()
             pos["i"] = end
             if end < len(rows):
                 QTimer.singleShot(0, step)
@@ -2195,6 +2370,7 @@ class DevicePage(QWidget):
             self._fit_prd_columns()
             QTimer.singleShot(0, table.resizeRowsToContents)
             self._apply_prd_filter()
+            table.setUpdatesEnabled(True)
             table.viewport().update()
 
         QTimer.singleShot(0, step)
@@ -2393,6 +2569,8 @@ class DevicePage(QWidget):
                     and getattr(self, "_prd_fill_pending", False)):
                 self._prd_fill_pending = False
                 QTimer.singleShot(0, self._fill_prd_table_chunked)
+                # 老数据(解析时还没翻译)进页面时补翻译; 没有待译项会立即返回
+                QTimer.singleShot(0, self._translate_prd_notes_async)
             QTimer.singleShot(0, self._fit_prd_columns)
         # 日志手动滚动/翻页: 暂停自动跟随, 20 秒后恢复。
         # 关窗时控件可能已析构, 这里必须吞掉 RuntimeError(否则事件过滤器
@@ -2443,7 +2621,7 @@ class DevicePage(QWidget):
                 item = table.item(i, j)
                 return item.text().strip() if item else ""
             ev_w = self._event_combo_at(i)
-            event = (str(ev_w.currentData() or "")
+            event = (self._event_from_combo(ev_w)
                      if ev_w is not None else cell(0))
             # 120 行里多个 PRD 事件可能共用同一语音, 必须按行号取上一版,
             # 不能按 voice 建字典(会把别的 Q 号/事件选项串过来, 用户 2026-11-13)
@@ -2517,8 +2695,7 @@ class DevicePage(QWidget):
             return
         item = table.item(idx.row(), 0)
         w = self._event_combo_at(idx.row())
-        event = (str(w.currentData() or "")
-                 if w is not None else
+        event = (self._event_from_combo(w) if w is not None else
                  (item.text().strip() if item else ""))
         if not event:
             return
@@ -2529,7 +2706,7 @@ class DevicePage(QWidget):
 
     def _prd_event_combo_menu(self, combo, pos):
         """事件下拉框上的右键菜单(和事件名称单元格一致): 手动触发。"""
-        event = str(combo.currentData() or "")
+        event = self._event_from_combo(combo)
         if not event:
             return
         menu = QMenu(self)
@@ -3339,7 +3516,8 @@ class DevicePage(QWidget):
         以前只显示记忆库选中的那一个, 用户看不到其它事件(2026-11-13)。
         这里补全候选, 并按 PRD 条件关键词选一个更合理的默认事件。
         """
-        expect = self._fault_expect or {}
+        # 机器人配置里不可触发的纯状态事件不进事件候选下拉
+        expect = dict(self._triggerable_expect_items())
         if not expect or not self._prd_catalog:
             return
         entries = self._catalog_entries(self._prd_catalog)
@@ -3654,6 +3832,11 @@ class DevicePage(QWidget):
         PRD 语音文案仍保留在 voice_text / 备注里, 不再占用中文名列。
         """
         for r in self._prd_rows:
+            # 老版本把“未找到”状态拼进了备注; 行后来匹配到事件时它会残留,
+            # 所以不论当前有没有事件都清一次(用户 2026-12-08)
+            note = str(r.get("note") or "")
+            if note.endswith("；未找到对应事件"):
+                r["note"] = note[:-len("；未找到对应事件")]
             event = r.get("event")
             if not event:
                 # 未匹配到 AP 事件时中文名保持可读提示(用户 2026-11-17)
@@ -4025,17 +4208,53 @@ class DevicePage(QWidget):
             self.fault_cfg_label.setText(
                 f"加载失败：{os.path.basename(path)}")
             self.fault_cfg_label.setToolTip(f"{path}\n{e}")
-            return
+            return False
         self._fault_expect = expect
+        self._robot_cfg_ip = ""      # 手动 AP 配置不再套机器人配置的过滤规则
+        self._robot_cfg_cached = False
         self._fault_cfg_path = path
         # 输入框只显示文件名, 完整路径放 tooltip, 避免长路径换行(用户 2026-11-13)
         self._show_file_hint(self.fault_cfg_label, path)
         self.settings.setValue("apos/fault_event_config", path)
-        # 配置里的全部事件都可以手动选/改后触发
+        self._refresh_fault_event_combo()
+        if not quiet:
+            # 状态栏只留一句短的, 详细数量放在判定行, 不再重复两遍
+            self.fault_status.setText("AP 配置已加载")
+            self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")
+        self.fault_verdict.setText(
+            f"已加载 AP 平台方案配置（{len(expect)} 个事件）："
+            "配置里没有的事件会标为「未配置」")
+        self.fault_verdict.setStyleSheet("color:#64748b;font-size:12px;")
+        return True
+
+    def _triggerable_expect_items(self):
+        """当前事件配置里“有触发方式”的事件。
+
+        ★ 机器人 onboard_ui 的 197 个事件里, 只有 73 个在厂商模拟指令表
+          (`EVENT_TOPICS`) 里 —— 但**不能因此把另外 124 个都过滤掉**: 它们
+          几乎都有语音/灯效, 属于 `/event/onboard_ui` 等可 PostEvent 注入的
+          事件, 只是厂商调试工具的按钮没列全。
+          真正不可触发的是 `work_status_*` 这类纯状态快照(只有灯效、没有语音,
+          由机器人自身状态驱动), 从机器人配置展示时排除它们; 手动加载的 AP
+          方案配置仍按配置原样展示(用户 2026-12-08)。
+        """
+        expect = self._fault_expect or {}
+        if not (getattr(self, "_robot_cfg_ip", "")
+                or getattr(self, "_robot_cfg_cached", False)):
+            return list(expect.items())
+        return [(ev, info) for ev, info in expect.items()
+                if not str(ev).startswith("work_status_")
+                and (faults.has_simulation(ev)
+                     or bool((info or {}).get("sound"))
+                     or bool((info or {}).get("led")))]
+
+    def _refresh_fault_event_combo(self):
+        """按当前 _fault_expect 重建事件下拉/搜索候选(AP 配置与机器人配置共用)."""
+        expect = self._fault_expect or {}
         if hasattr(self, "fault_event_combo"):
             self.fault_event_combo.blockSignals(True)
             self.fault_event_combo.clear()
-            for ident, info in sorted(expect.items()):
+            for ident, info in sorted(self._triggerable_expect_items()):
                 name = faults.event_name(ident, expect)
                 # 输入框只显示中文, 弹层由 delegate 补英文标识(用户 2026-11-27)
                 self.fault_event_combo.addItem(name, ident)
@@ -4056,14 +4275,131 @@ class DevicePage(QWidget):
             self._fit_combo_width(self.fault_event_combo, 90, 200)
         if hasattr(self, "fault_pick_combo"):
             self._refresh_fault_picks()
-        if not quiet:
-            # 状态栏只留一句短的, 详细数量放在判定行, 不再重复两遍
-            self.fault_status.setText("AP 配置已加载")
-            self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")
+
+    # ── 机器人内部灯显语音配置(用户 2026-12-08, 优先于手动 AP 配置) ──
+    def _load_robot_event_config_async(self):
+        """后台从机器人读 onboard_ui.json; 不阻塞界面, 失败只记日志."""
+        ip = str(self._connected_ip or "").strip()
+        if not ip:
+            return
+        if self._robot_cfg_worker is not None and self._robot_cfg_worker.isRunning():
+            return
+        self._robot_cfg_worker = _RobotEventConfigWorker(ip, self)
+        self._robot_cfg_worker.done.connect(self._on_robot_cfg_loaded)
+        self._robot_cfg_worker.failed.connect(self._on_robot_cfg_failed)
+        self._robot_cfg_worker.start()
+
+    def _on_robot_cfg_loaded(self, expect, ip):
+        self._robot_cfg_worker = None
+        expect = expect or {}
+        if not expect:
+            return
+        # 机器人内部配置优先: 覆盖同名事件的语音/灯效, 保留手动配置的附加字段
+        merged = dict(self._fault_expect or {})
+        for ev, info in expect.items():
+            base = dict(merged.get(ev) or {})
+            base.update(info)
+            merged[ev] = base
+        self._fault_expect = merged
+        self._robot_cfg_ip = str(ip or "")
+        self._robot_cfg_cached = False
+        self._show_file_hint(self.fault_cfg_label, "机器人内部配置")
+        self.fault_cfg_label.setToolTip(
+            "%s\n/oem/bin/app/config/onboard_ui.json" % ip)
+        self._refresh_fault_event_combo()
+        self.fault_status.setText(
+            "已从机器人加载灯显语音配置（%d 个事件）" % len(expect))
+        self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")
         self.fault_verdict.setText(
-            f"已加载 AP 平台方案配置（{len(expect)} 个事件）："
-            "配置里没有的事件会标为「未配置」")
+            "已加载机器人内部灯显语音配置（%d 个事件）；"
+            "PRD 解析结果仍优先" % len(expect))
         self.fault_verdict.setStyleSheet("color:#64748b;font-size:12px;")
+        # 写入本机事件库: 下次未连接/重启后也能识别这些事件(测试环境不落盘)
+        info = self._device_info or {}
+        if _is_pytest():
+            return
+        try:
+            path = faults.save_robot_event_config(expect, {
+                "ip": ip, "model": info.get("model") or "",
+                "firmware": info.get("firmware_version") or "",
+                "sn": info.get("sn") or "",
+            })
+            self._fault_log_line(
+                "事件库已更新：%s（%d 个事件）" % (path, len(expect)),
+                "#16a34a")
+        except Exception as e:
+            self._fault_log_line("事件库保存失败：%s" % e, "#b45309")
+
+    def _on_robot_cfg_failed(self, message):
+        self._robot_cfg_worker = None
+        self._fault_log_line(
+            "读取机器人灯显语音配置失败：%s" % str(message)[:200], "#b45309")
+
+    def _event_search_options(self):
+        """未匹配行可搜索的全部事件: (event, 中文名), 有 AP/机器人配置时只用配置内的。
+
+        与 `_ai_event_list` 一致: 别的项目才有的 identifier 不应选进来, 否则
+        触发后必然"事件不在当前配置"。没有配置时退回常用故障 + 内置中文名表。
+        """
+        expect = self._fault_expect or {}
+        if expect:
+            source = [(ev, faults.event_name(ev, expect))
+                      for ev, _info in self._triggerable_expect_items()]
+        else:
+            source = [(p["event"], p.get("name") or "")
+                      for p in faults.presets(None)]
+            source += list(faults.ONBOARD_EVENT_NAMES.items())
+        out, seen = [], set()
+        for ev, name in source:
+            ev = str(ev or "").strip()
+            if not ev or ev in seen:
+                continue
+            seen.add(ev)
+            out.append((ev, str(name or "").strip() or ev))
+        out.sort(key=lambda x: (x[1], x[0]))
+        return out
+
+    def _make_event_search_combo(self):
+        """未匹配到事件的行: 中文关键字包含匹配的事件输入框。"""
+        combo = _EventSearchCombo(self._event_search_options)
+        combo.currentIndexChanged.connect(
+            lambda _i, c=combo: self._on_event_search_picked(c))
+        le = combo.lineEdit()
+        if le is not None:
+            # 中文名精确输入后回车(没点候选)也能落到对应事件
+            le.editingFinished.connect(
+                lambda c=combo: self._on_event_search_picked(c))
+        return combo
+
+    def _on_event_search_picked(self, combo):
+        """搜索框选定/输入完成 → 按它所在行刷新并保存。"""
+        table = self.fault_prd_table
+        for row in range(table.rowCount()):
+            if self._event_combo_at(row) is combo:
+                self._prd_row_edited(row)
+                return
+
+    def _event_from_combo(self, combo):
+        """从事件下拉/搜索框还原事件标识; 手动输入的中文名也能认。"""
+        try:
+            data = combo.currentData()
+        except RuntimeError:
+            return ""
+        if data:
+            return str(data)
+        text = combo.currentText().strip()
+        if not text:
+            return ""
+        for i in range(combo.count()):
+            name = str(combo.itemData(i, _EVENT_NAME_ROLE) or "")
+            item_text = combo.itemText(i)
+            if text in (item_text, name):
+                return str(combo.itemData(i) or item_text)
+        # 手动粘贴「中文（error_x）」/ 只输入英文标识
+        m = re.search(r"（([a-zA-Z][a-zA-Z0-9_]*)）", text)
+        if m:
+            return m.group(1)
+        return text if re.match(r"^[a-zA-Z][a-zA-Z0-9_]*$", text) else ""
 
     def _make_event_completer(self, combo, items):
         """关键字包含匹配的候选列表（下拉在输入框下方弹出）。"""
@@ -4073,6 +4409,16 @@ class DevicePage(QWidget):
         comp.setCompletionMode(QCompleter.PopupCompletion)
         comp.setMaxVisibleItems(12)
         return comp
+
+    def _event_topic(self, event):
+        """触发事件用的主题: 优先机器人/AP 配置里的真实 topic。
+
+        ★ 以前统一用厂商模拟表/按名猜测, 从机器人读到的 `/event/work_status`、
+          `/event/keyboard` 等事件会被发到 `/event/onboard_ui`, 设备自然不响应
+          (用户 2026-12-08)。配置里有 topic 就按配置来。
+        """
+        info = (self._fault_expect or {}).get(str(event or "")) or {}
+        return str(info.get("topic") or "").strip() or faults.topic_for(event)
 
     def _current_fault_event(self):
         """下拉项/候选返回 identifier; 手动输入的名字原样返回。"""
@@ -4129,7 +4475,19 @@ class DevicePage(QWidget):
             self._fault_log_line(
                 "注意：该事件会让设备真实关机，后续事件将无响应",
                 "#dc2626")
-        topic = faults.topic_for(event)
+        topic = self._event_topic(event)
+        # 集尘/洗拖布/加水等事件必须带参数, 否则设备不执行(见 faults.EVENT_PARAM_SCHEMA)
+        params = faults.default_event_params(event)
+        missing = [k for k in faults.event_param_schema(event) if k not in params]
+        if missing:
+            text = f"{label} 需要参数：{'、'.join(missing)}，暂不支持直接触发"
+            if self._batch is not None:
+                self._fault_log_line(f"批量跳过 {label}：{text}", "#b45309")
+            else:
+                self.fault_status.setText(text)
+                self.fault_status.setStyleSheet(
+                    "color:#b45309;font-size:12px;")
+            return False
         t0 = time.time()
         # ★ 发送放到后台线程: AposSdkSendEvent 在通道断开/网络抖动时会阻塞
         #   数秒, 原来直接在 UI 线程调用, 点"触发"就会卡住无响应(用户 2026-11-16)。
@@ -4205,7 +4563,8 @@ class DevicePage(QWidget):
                                     replace=True, prd_row=prd_row),
                                 finish()))
 
-                    self._send_event_async(topic, event, resent)
+                    self._send_event_async(topic, event, resent,
+                                           params=params)
                 else:
                     finish()
 
@@ -4263,10 +4622,10 @@ class DevicePage(QWidget):
             else:
                 QTimer.singleShot(4000, after)
 
-        self._send_event_async(topic, event, sent)
+        self._send_event_async(topic, event, sent, params=params)
         return True
 
-    def _send_event_async(self, topic, event, on_done, key=""):
+    def _send_event_async(self, topic, event, on_done, key="", params=None):
         """后台发送事件; on_done(ok, 实际发送开始时间) 在 UI 线程回调。"""
         if self._service is None:
             on_done(False, 0.0)
@@ -4276,7 +4635,7 @@ class DevicePage(QWidget):
             on_done(False, 0.0)
             return False
         worker = _SendEventWorker(self._service, topic, event, key=key,
-                                  parent=self)
+                                  params=params, parent=self)
         self._send_worker = worker
 
         def done(ok, ts=0.0):
@@ -4877,8 +5236,12 @@ class DevicePage(QWidget):
         return ((m.group(1).strip() if m else "")
                 or str((row or {}).get("voice_text") or ""))
 
-    def _ensure_prd_translations(self):
-        """非中文的 PRD 事件内容翻译成中文, 报告更易读(用户 2026-11-17)."""
+    def _collect_prd_translation_todo(self):
+        """收集要翻译的 PRD 含义; 返回 (pending, todo, cache)。
+
+        中文文案直接填 prd_content_zh(不用调 AI), 缓存命中的也先填上;
+        剩下非中文的才进 todo 交给中转站翻译。
+        """
         pending = {}
         for r in self._prd_rows:
             content = self._prd_meaning_text(r)
@@ -4887,11 +5250,12 @@ class DevicePage(QWidget):
                 continue
             vt = str(r.get("voice_text") or "").strip()
             if self._has_cjk(vt) and vt not in ("仅旋律", "僅旋律"):
-                r["prd_content_zh"] = vt
+                # ★ 备注里的场景说明是英文/韩文、但语音文案已有中文时,
+                #   直接用语音文案做中文含义 —— 也要放进 pending, 否则
+                #   _apply_pending_prd_zh 不知道要回填备注(0830/0835 就是这种)
+                pending[content] = vt
                 continue
             pending[content] = ""
-        if not pending:
-            return
         cache = {}
         try:
             cache = json.loads(
@@ -4905,6 +5269,30 @@ class DevicePage(QWidget):
             if zh and self._has_cjk(zh):
                 pending[text] = zh
         todo = [t for t, v in pending.items() if not v]
+        return pending, todo, cache
+
+    def _apply_pending_prd_zh(self, pending):
+        """把已拿到的中文写回行并刷新备注; 返回是否有变化。"""
+        changed = False
+        for r in self._prd_rows:
+            text = self._prd_meaning_text(r)
+            zh = pending.get(text) or ""
+            if zh and self._has_cjk(zh) and \
+                    r.get("prd_content_zh") != zh:
+                r["prd_content_zh"] = zh
+                changed = True
+        if changed:
+            self._apply_note_translations()
+            self._save_prd_rows()
+            if self.fault_page.isVisible():
+                self._fill_prd_table()
+        return changed
+
+    def _ensure_prd_translations(self):
+        """非中文的 PRD 事件内容翻译成中文, 报告更易读(用户 2026-11-17)."""
+        pending, todo, cache = self._collect_prd_translation_todo()
+        if not pending:
+            return
         if todo:
             cfg = self._ai_config()
             if cfg.get("base_url") and cfg.get("model"):
@@ -4920,26 +5308,52 @@ class DevicePage(QWidget):
                         pending[text] = zh
                         cache[text] = zh
                 if res:
-                    try:
-                        self.settings.setValue(
-                            "apos/prd_zh_cache",
-                            json.dumps(cache, ensure_ascii=False))
-                    except Exception:
-                        pass
-        changed = False
-        for r in self._prd_rows:
-            text = self._prd_meaning_text(r)
-            zh = pending.get(text) or ""
-            if zh and self._has_cjk(zh) and \
-                    r.get("prd_content_zh") != zh:
-                r["prd_content_zh"] = zh
-                changed = True
-        if changed:
-            self._apply_note_translations()
-            self._save_prd_rows()
-            # 解析页备注列同步刷新为中文
-            if self.fault_page.isVisible():
-                self._fill_prd_table()
+                    self._save_prd_zh_cache(cache)
+        self._apply_pending_prd_zh(pending)
+
+    def _save_prd_zh_cache(self, cache):
+        try:
+            self.settings.setValue(
+                "apos/prd_zh_cache",
+                json.dumps(cache, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _translate_prd_notes_async(self):
+        """后台翻译非中文的 PRD 含义(解析完成 / 进入页面时调用)."""
+        if getattr(self, "_prd_translate_worker", None) is not None:
+            return
+        pending, todo, cache = self._collect_prd_translation_todo()
+        # ★ 先回填已经能确定的中文(语音文案本身是中文), 再决定是否要 AI 翻译;
+        #   没配 AI 时 0830/0835 这类行也要立即更新备注(2026-12-09 审核)
+        self._apply_pending_prd_zh(pending)
+        if not todo:
+            return
+        cfg = self._ai_config()
+        if not (cfg.get("base_url") and cfg.get("model")):
+            return
+        worker = _PrdTranslateWorker(todo, cfg, self)
+        self._prd_translate_worker = worker
+        worker.done.connect(
+            lambda res, p=pending, c=cache:
+            self._on_prd_notes_translated(p, c, res))
+        worker.failed.connect(self._on_prd_notes_translate_failed)
+        worker.finished.connect(
+            lambda: setattr(self, "_prd_translate_worker", None))
+        worker.start()
+
+    def _on_prd_notes_translated(self, pending, cache, res):
+        for text, zh in (res or {}).items():
+            if self._has_cjk(zh):
+                pending[text] = zh
+                cache[text] = zh
+        if res:
+            self._save_prd_zh_cache(cache)
+        if self._apply_pending_prd_zh(pending):
+            log.info("[故障模拟] PRD 内容已自动翻译为中文")
+
+    def _on_prd_notes_translate_failed(self, message):
+        log.info(f"[故障模拟] PRD 内容翻译失败: {message}")
 
     def _unmatched_prd_rows(self):
         """PRD 有、AP 平台没有对应事件的行 —— 报告里要列出来(用户 2026-11-17)."""
@@ -5974,6 +6388,11 @@ class DevicePage(QWidget):
     def connected(self):
         return bool(self._connected and self._service is not None)
 
+    @property
+    def service(self):
+        """当前 APOS 服务(模拟真实故障页复用, 不新开会话)."""
+        return self._service
+
     def _stream_ready(self):
         """推送通道是否可用(发事件/收设备日志都依赖它)。
 
@@ -6301,10 +6720,17 @@ class DevicePage(QWidget):
                 t.cancel()
             except Exception:
                 pass
-        for attr in ("_connect_thread", "_disconnect_thread", "_send_worker"):
+        for attr in ("_connect_thread", "_disconnect_thread", "_send_worker",
+                     "_robot_cfg_worker", "_prd_translate_worker"):
             t = getattr(self, attr, None)
             if t is not None and t.isRunning():
                 t.wait(6000)          # 关窗: 等后台连接/断开/发送收尾
+                # ★ 仍在跑就继续等: 析构运行中的 QThread 会 qFatal。
+                #   机器人配置读取/PRD 翻译都是网络请求, 可能超过 6 秒。
+                for _ in range(3):
+                    if not t.isRunning():
+                        break
+                    t.wait(60000)
         if self._service is not None:
             try:
                 self._service.disconnect()

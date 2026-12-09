@@ -314,8 +314,9 @@ def test_event_config_load_and_compare(tmp_path):
     assert faults.led_display(
         {"rgb_led__start": "red_slow_flick"}, expect) == \
         "电源灯=红灯慢闪"
+    # 配置里没列出的灯效也要用内置中文词表翻译, 不能显示 identifier
     assert faults.led_display({"rgb_led__start": "all_off"}, expect) == \
-        "电源灯=all_off"
+        "电源灯=关闭"
     # 电源灯在前, 回充灯在后
     both_expected = {"evt": {"led_names": {
         "rgb_led__home": {"device": "RGB回充灯设备",
@@ -367,6 +368,46 @@ def test_parse_led_json_continuation_lines():
     ev = "\n".join(res["evidence"])
     assert '"rgb_led__home" : "white1_breathing"' in ev
     assert '"rgb_led__start" : "all_off"' in ev
+
+
+def test_led_effect_names_translate_robot_identifiers():
+    """灯显结果里的 rgb_led__start=red_flick 这类内容必须翻成中文(用户 2026-12-08)."""
+    from core.apos import faults
+    assert faults.effect_name("white1_on_3s") == "白灯常亮3秒"
+    assert faults.effect_name("red_flick_3") == "红灯快闪3次"
+    assert faults.effect_name("white3_flick_5") == "白灯快闪5次"
+    assert faults.effect_name("red_slow_flick") == "红灯慢闪"
+    assert faults.led_display(
+        {"rgb_led__start": "red_flick", "rgb_led__home": "all_off"}
+    ) == "电源灯=红灯快闪、回充灯=关闭"
+    # 旧事件库里的 effect 可能还是英文 identifier, 也要兜底翻译
+    exp = {"_": {"led_names": {"rgb_led__start": {
+        "effect_id": "red_flick", "effect": "red_flick"}}}}
+    assert "红灯快闪" in faults.led_display(
+        {"rgb_led__start": "red_flick"}, exp)
+
+
+def test_vendor_postevent_extras_and_params():
+    """从 APOSSDKHelp 补的 18 个 PostEvent 要有主题/中文名/参数说明."""
+    from core.apos import faults
+    for ev in ("start_dust_collect", "start_drain", "start_self_clean",
+               "control_start_dry_mop", "control_start_wash_mop",
+               "app_sweeper_start_disassemble_mop", "control_add_water",
+               "map_segmentation_split", "force_change_erp_mode"):
+        assert ev in faults.EVENT_TOPICS, ev
+        assert faults.event_name(ev) != ev, ev
+    # 有安全默认值的参数自动带上
+    p = faults.default_event_params("start_dust_collect")
+    assert p["is_open_dust_collect"] is True
+    assert p["is_dust_collect_keyboard_active"] is False
+    assert faults.default_event_params("control_add_water") == {
+        "AddWaterControl": 7}
+    assert faults.default_event_params("force_change_erp_mode") == {
+        "mode": "enter"}
+    # 需要用户给值的参数只出现在 schema 里, 不瞎填默认值
+    schema = faults.event_param_schema("change_dry_mop_duration")
+    assert schema == {"data": "int"}
+    assert faults.default_event_params("change_dry_mop_duration") == {}
 
 
 def test_presets_cover_all_vendor_simulation_events():

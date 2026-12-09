@@ -596,6 +596,72 @@ def test_bootstrap_seeds_apos_sdk_only_when_missing(tmp_path):
         encoding="utf-8") == "用户已有 license\n"
 
 
+def test_bootstrap_seeds_shipped_event_library(tmp_path):
+    """事件库随工具分发: 首次运行整份铺到用户数据目录(未连接机器人也能识别事件)."""
+    import json
+    from core import bootstrap
+    src, dst = tmp_path / "pkg", tmp_path / "data"
+    _seed_src(src)
+    lib = src / "config" / "fault_events" / "robot_onboard_ui.json"
+    lib.parent.mkdir(parents=True)
+    lib.write_text(json.dumps({"version": 1, "events": {
+        "error_a": {"name": "故障A", "sound": "0001"}}}),
+        encoding="utf-8")
+    dst.mkdir()
+
+    seeded = bootstrap.ensure_data_dirs(app_dir=str(src), data_dir=str(dst))
+
+    assert "config/fault_events/robot_onboard_ui.json" in seeded
+    got = json.loads((dst / "config" / "fault_events" /
+                      "robot_onboard_ui.json").read_text(encoding="utf-8"))
+    assert got["events"]["error_a"]["sound"] == "0001"
+
+
+def test_bootstrap_updates_event_library_without_overwriting_local(tmp_path):
+    """★ 新版工具带来的新事件要补进本地事件库; 本地已有事件(真机读到的语音/灯效)
+    绝不能被包里的旧基线覆盖 —— 否则每次更新都把最新数据打回默认值。"""
+    import json
+    from core import bootstrap
+    src, dst = tmp_path / "pkg", tmp_path / "data"
+    _seed_src(src)
+    shipped = src / "config" / "fault_events" / "robot_onboard_ui.json"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text(json.dumps({"version": 1, "events": {
+        "error_a": {"name": "故障A", "sound": "默认"},
+        "error_b": {"name": "故障B", "sound": "0002"}}}),
+        encoding="utf-8")
+    local = dst / "config" / "fault_events" / "robot_onboard_ui.json"
+    local.parent.mkdir(parents=True)
+    local.write_text(json.dumps({"version": 1, "saved_at": "真机读取",
+                                 "events": {"error_a": {"name": "故障A",
+                                                        "sound": "真机"}}}),
+                     encoding="utf-8")
+
+    bootstrap.ensure_data_dirs(app_dir=str(src), data_dir=str(dst))
+
+    got = json.loads(local.read_text(encoding="utf-8"))
+    assert got["saved_at"] == "真机读取"          # 本地元数据保留
+    assert got["events"]["error_a"]["sound"] == "真机"   # 不覆盖本地
+    assert got["events"]["error_b"]["sound"] == "0002"   # 补上新事件
+
+
+def test_bootstrap_leaves_broken_event_library_alone(tmp_path):
+    """本地事件库损坏时不拿默认库覆盖(用户可能手工改过), 也不能拦住启动."""
+    from core import bootstrap
+    src, dst = tmp_path / "pkg", tmp_path / "data"
+    _seed_src(src)
+    shipped = src / "config" / "fault_events" / "robot_onboard_ui.json"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text('{"events": {"a": {}}}', encoding="utf-8")
+    local = dst / "config" / "fault_events" / "robot_onboard_ui.json"
+    local.parent.mkdir(parents=True)
+    local.write_text("{坏掉的 json", encoding="utf-8")
+
+    bootstrap.ensure_data_dirs(app_dir=str(src), data_dir=str(dst))
+
+    assert local.read_text(encoding="utf-8") == "{坏掉的 json"
+
+
 def test_config_gets_update_section_when_missing(tmp_path):
     """★ 老 config.yaml 没有 update 段时要补上 —— 否则"检查更新"静默报"未启用",
     用户以为功能坏了(实测遇到: 源码版的 config 是 update 段之前生成的)。

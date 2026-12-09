@@ -115,6 +115,9 @@ def build_nuitka():
         ("config/config.example.yaml", "config/config.example.yaml"),
         ("config/fault_events/seed_mappings.json",
          "config/fault_events/seed_mappings.json"),
+        # 机器人事件库基线(用户 2026-12-08): 随工具分发, 运行时按真机读取结果更新
+        ("config/fault_events/robot_onboard_ui.json",
+         "config/fault_events/robot_onboard_ui.json"),
         ("assets/recharge/recharge_dedicated.bkmap",
          "assets/recharge/recharge_dedicated.bkmap"),
         ("VERSION", "VERSION"),

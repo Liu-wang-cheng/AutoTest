@@ -363,6 +363,21 @@ def test_window_geometry_saved_on_close(qapp, monkeypatch, tmp_path):
     assert store.get("ui/window_geometry"), "关窗应保存窗口几何"
 
 
+def test_window_geometry_saved_after_resize(win, monkeypatch):
+    """调整窗口大小后要自动记住, 不能只在正常关窗时保存(强杀会丢)."""
+    import gui.window_state as ws
+    from PySide6.QtTest import QTest
+    calls = []
+    monkeypatch.setattr(ws, "save_geometry", lambda w: calls.append((
+        w.width(), w.height())))
+    win.show()
+    qapp = QApplication.instance()
+    qapp.processEvents()
+    win.resize(win.width() + 20, win.height() + 20)
+    QTest.qWait(900)
+    assert calls, "resize 后没有触发几何保存"
+
+
 def test_window_state_roundtrip(monkeypatch):
     """save/restore 用同一个键，并且能原样交回 QByteArray。"""
     import gui.window_state as ws

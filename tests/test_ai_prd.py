@@ -171,6 +171,33 @@ def test_call_relay_reports_truncated_reasoning(monkeypatch):
     assert "截断" in str(ei.value) and "最大输出 tokens" in str(ei.value)
 
 
+def test_call_relay_explains_model_not_in_group(monkeypatch):
+    """★ 中转站列出模型但当前 Key 分组没有它时, 404 要提示换模型/找管理员,
+    不能只甩一句 "HTTP 404"(用户 2026-12-08 实际遇到 [1m] 变体)。"""
+    class Resp:
+        status_code = 404
+        text = ('{"error":{"message":"Model \\"deepseek-v4-flash[1m]\\" is not '
+                'supported by any configured account in this group",'
+                '"type":"model_not_found"}}')
+
+    import requests
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Resp())
+    with pytest.raises(RuntimeError) as ei:
+        ai_prd.call_relay("http://relay:8081", "k",
+                          "deepseek-v4-flash[1m]", [])
+    msg = str(ei.value)
+    assert "deepseek-v4-flash[1m]" in msg
+    assert "所属分组" in msg and "联系中转站管理员" in msg
+    assert "HTTP 404" in msg                 # 原始状态码仍保留
+    assert "not supported" in msg            # 中转站原文仍保留
+
+
+def test_relay_error_message_keeps_generic_errors_short():
+    """普通 500/超时错误不要套"模型分组"提示, 免得误导。"""
+    msg = ai_prd.relay_error_message(502, "bad gateway", "m")
+    assert msg == "中转站返回 HTTP 502：bad gateway"
+
+
 def test_claude_uses_messages_api(monkeypatch):
     """Claude 模型走 Anthropic Messages: x-api-key + system 独立字段。"""
     seen = {}
@@ -386,6 +413,18 @@ def test_single_voice_note_is_not_reuse():
         [{"event": "error_fan_stuck", "voice": "066"}], cat)
     assert rows[0]["note"] == "PRD：风机异常\n（Q066）"
     assert "复用" not in rows[0]["note"]
+
+
+def test_unmatched_note_does_not_contain_status():
+    """未找到事件只在中文名列显示, 不往备注里拼状态(用户 2026-12-08)."""
+    cat = {"active": {930: {"qid": "Q930", "kind": "故障",
+                            "condition": "충전대 급수통에 스케일 방지 모듈이 없습니다.",
+                            "text": "", "final": 930}},
+           "excluded": {}, "map": {930: 930}}
+    rows = ai_prd.rows_from_catalog([], cat)
+    assert rows[0]["event"] == ""
+    assert "未找到对应事件" not in rows[0]["note"]
+    assert rows[0]["note"].startswith("PRD：")
 
 
 def test_generic_voice_sheet_with_four_digit_ids(tmp_path):

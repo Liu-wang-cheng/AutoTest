@@ -366,7 +366,10 @@ def test_fault_simulation_panel_reads_voice_and_led_from_device_log(page, tmp_pa
     assert "已触发" in page.fault_status.text()
     page._show_fault_result("fan_stuck", 0)
     text = page.fault_result.text()
-    assert "066" in text and "red_slow_flick" in text and "926" in text
+    assert "066" in text and "926" in text
+    # 灯显要显示中文, 不能把 rgb_led__/red_flick 直接甩给用户
+    assert "红灯快闪3次" in text and "红灯慢闪" in text
+    assert "rgb_led__" not in text and "red_slow_flick" not in text
     # 灯显 JSON 续行也要显示在日志区
     assert "rgb_led__home" in page.fault_log.toPlainText()
     # 日志区可滚动(用户 2026-11-11)
@@ -485,7 +488,7 @@ def test_main_window_top_nav(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(mw, "CASES_DIR", str(tmp_path / "Test_cases"), raising=False)
     w = mw.MainWindow()
     try:
-        assert w.pages.count() == 8
+        assert w.pages.count() == 9
         # 默认打开自动化测试页
         assert w.pages.currentWidget() is w.test_page
         assert hasattr(w, "robot_ip_combo")
@@ -501,6 +504,8 @@ def test_main_window_top_nav(qapp, monkeypatch, tmp_path):
         assert w.pages.currentWidget() is w.recharge_page
         w._show_page("fault")
         assert w.pages.currentWidget() is w.fault_page
+        w._show_page("real_fault")
+        assert w.pages.currentWidget() is w.real_fault_page
         w._show_page("ai")
         assert w.pages.currentWidget() is w.ai_page
         w._show_page("test")
@@ -975,7 +980,7 @@ def test_shutdown_cancels_connect_thread(page):
 
     page._connect_thread = FakeThread()
     page.shutdown()
-    assert calls.get("cancel") is True and calls.get("wait") == 6000
+    assert calls.get("cancel") is True and calls.get("wait") == 60000
 
 
 def test_shutdown_cancels_running_scan(page):
@@ -1789,6 +1794,139 @@ def test_table_edit_preserves_fields_and_unmatched_rows(page):
     assert keep["comment"] == "Not apply this voice"
     assert keep["prd_content_zh"] == "中文"
     assert rows[1]["qid"] == "0826" and rows[1]["event"] == ""
+
+
+def test_robot_event_lists_skip_status_only_events(page):
+    """机器人配置里只隐藏 work_status_* 纯状态事件; 有语音/灯效的事件保留
+    (厂商模拟表没收录不等于不能触发, 用户 2026-12-08)."""
+    page._robot_cfg_ip = "192.168.10.21"
+    page._fault_expect = {
+        "error_fan_stuck": {"name": "风机卡住", "sound": "066", "led": {},
+                            "topic": "/hardware/error"},
+        "clean_paused": {"name": "暂停清扫", "sound": "007", "led": {},
+                         "topic": "/event/onboard_ui"},
+        "work_status_charging": {"name": "充电中", "sound": "",
+                                 "led": {"rgb_led__start": "white_on"},
+                                 "topic": "/event/work_status"},
+    }
+    page._refresh_fault_event_combo()
+    ids = [page.fault_event_combo.itemData(i)
+           for i in range(page.fault_event_combo.count())]
+    assert "error_fan_stuck" in ids and "clean_paused" in ids
+    assert "work_status_charging" not in ids
+    assert {e["event"] for e in page._ai_event_list()} == {
+        "error_fan_stuck", "clean_paused"}
+    assert {e for e, _n in page._event_search_options()} == {
+        "error_fan_stuck", "clean_paused"}
+
+    # 手动加载的 AP 方案配置原样展示, 不套机器人过滤规则
+    page._robot_cfg_ip = ""
+    page._refresh_fault_event_combo()
+    ids2 = [page.fault_event_combo.itemData(i)
+            for i in range(page.fault_event_combo.count())]
+    assert "work_status_charging" in ids2
+
+
+def test_event_topic_prefers_config_topic(page):
+    """从机器人读到的事件要发到它自己的 topic, 不能按名字猜错主题."""
+    page._fault_expect = {
+        "work_status_pause": {"topic": "/event/work_status"},
+        "error_fan_stuck": {"topic": "/hardware/error"},
+    }
+    assert page._event_topic("work_status_pause") == "/event/work_status"
+    assert page._event_topic("error_fan_stuck") == "/hardware/error"
+    # 配置里没有 topic 时退回厂商模拟表/按名猜测
+    assert page._event_topic("error_drop") == "/hardware/error"
+
+
+def test_unmatched_row_has_chinese_event_search(page):
+    """★ 未找到对应事件的行不再是死单元格: 输入中文按包含匹配候选事件,
+    选中后写回事件标识和中文名(用户 2026-12-08)。"""
+    page._fault_expect = {
+        "error_fan_stuck": {"name": "风机卡住", "sound": "066",
+                            "led": {}, "led_names": {}},
+        "error_drop": {"name": "地检异常", "sound": "117",
+                       "led": {}, "led_names": {}},
+    }
+    page._prd_rows = [{"qid": "0826", "event": "",
+                       "name": "未找到对应事件", "voice": "0826",
+                       "note": "PRD：提醒\n（0826）"}]
+    page._fill_prd_table()
+    combo = page._event_combo_at(0)
+    assert combo is not None, "未匹配行应提供可输入的事件搜索框"
+
+    combo._ensure_loaded()
+    # 装载候选不能顺手把第一项当成已选中
+    assert combo.currentIndex() == -1 and combo.currentText() == ""
+    comp = combo.completer()
+    # 中文、英文(含事件标识片段)都要能弹出候选
+    for prefix in ("风机", "error_fan", "fan_stuck"):
+        comp.setCompletionPrefix(prefix)
+        assert comp.completionCount() == 1, prefix
+    # 候选显示完整事件名 + 中文名
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    opt = QStyleOptionViewItem()
+    comp.popup().itemDelegate().initStyleOption(
+        opt, comp.completionModel().index(0, 0))
+    assert opt.text == "error_fan_stuck（风机卡住）"
+    comp.setCompletionPrefix("风机")
+
+    # 选中候选 -> 事件标识 / 中文名 / 来源(user) 一起更新
+    combo.setCurrentIndex(combo.findData("error_fan_stuck"))
+    row = page._prd_rows[0]
+    assert row["event"] == "error_fan_stuck"
+    assert row["name"] == "风机卡住"
+    assert row["source"] == "user"
+    assert page.fault_prd_table.item(0, 1).text() == "风机卡住"
+
+    # 只输入中文名(不点候选)也能还原事件
+    combo.setCurrentIndex(-1)
+    combo.setEditText("地检异常")
+    assert page._event_from_combo(combo) == "error_drop"
+
+
+def test_prd_unmatched_note_drops_status_and_can_translate(page):
+    """0930 这类未匹配行: 备注不带“未找到对应事件”, 非中文内容可翻译后回填."""
+    page._prd_rows = [{
+        "qid": "0930", "voice": "0930", "event": "",
+        "name": "未找到对应事件",
+        "note": "PRD：충전대 급수통에 스케일 방지 모듈이 없습니다.\n"
+                "（0930）；未找到对应事件",
+        "voice_text": "충전대 급수통에 스케일 방지 모듈이 없습니다.",
+    }]
+    page._apply_prd_names()
+    row = page._prd_rows[0]
+    assert row["note"] == "PRD：충전대 급수통에 스케일 방지 모듈이 없습니다.\n（0930）"
+
+    pending, todo, _cache = page._collect_prd_translation_todo()
+    assert todo and todo[0].startswith("충전대")
+    pending[todo[0]] = "充电座供水箱没有防垢模块，请安装防垢模块。"
+    page._apply_pending_prd_zh(pending)
+    assert row["prd_content_zh"].startswith("充电座供水箱")
+    assert "充电座供水箱" in row["note"]
+    assert "未找到对应事件" not in row["note"]
+
+
+def test_prd_foreign_note_uses_chinese_voice_text(page):
+    """0835 这类: 备注场景说明是英文、语音文案已是中文 —— 也要回填备注,
+    并清掉历史残留的“未找到对应事件”状态。"""
+    page._prd_rows = [{
+        "qid": "0835", "voice": "0835",
+        "event": "network_start_ota_upgrade", "name": "开始OTA升级",
+        "note": "PRD：[LG_26.4.24] Please add a voice index when Station "
+                "Drying PTC temperature error\n（0835）；未找到对应事件",
+        "voice_text": "充电座烘干温度出现故障。",
+    }]
+    page._apply_prd_names()
+    row = page._prd_rows[0]
+    assert not row["note"].endswith("未找到对应事件")
+
+    pending, todo, _cache = page._collect_prd_translation_todo()
+    assert todo == []
+    assert pending["[LG_26.4.24] Please add a voice index when Station "
+                   "Drying PTC temperature error"] == "充电座烘干温度出现故障。"
+    page._apply_pending_prd_zh(pending)
+    assert row["note"] == ("PRD：充电座烘干温度出现故障。\n（0835）")
 
 
 def test_batch_items_keep_all_rows_without_qid(page):

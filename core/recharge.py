@@ -22,7 +22,7 @@ import threading
 import time
 from datetime import datetime
 
-from core.apos.map_data import (active_map_id, invalidate_shared_map,
+from core.apos.map_data import (active_map_id_raw, invalidate_shared_map,
                                 maps_info, maps_info_path, read_active_map)
 from core.apos.faults import event_name, fault_events_in_lines
 from core.area_clean_nav import navigate_area_clean, parse_nav_pose
@@ -155,7 +155,7 @@ def ensure_map_saved(st, mcu, mapid, log, last_ts=None):
 
     返回 bkmap 路径; 仍未保存成功返回 ""。
     """
-    mapid = str(mapid or active_map_id(st) or "")
+    mapid = str(mapid or active_map_id_raw(st) or "")
     if not mapid:
         log("[地图] 读不到当前地图 ID, 无法检查保存状态")
         return ""
@@ -181,7 +181,7 @@ def restore_test_map(st, svc, mapid, bkmap, log, stopped=None, timeout=20.0):
     已一致直接返回 True; 不一致时先停任务/终止回充, 再 upload_bkmap 加载,
     并校验 GetMapInfo.mapID 回到测试图。
     """
-    cur = str(active_map_id(st) or "")
+    cur = str(active_map_id_raw(st) or "")
     if cur == str(mapid):
         return True
     path = bkmap or saved_map_path(st, mapid)
@@ -264,7 +264,7 @@ def restore_original_map(st, ip, mapid, bak_path, log):
         log("[收尾] 测试前地图备份不存在: %s" % bak_path)
         return False
     # 原图还完整在机器人上就不用重新上传
-    cur = str(active_map_id(st) or "")
+    cur = str(active_map_id_raw(st) or "")
     if cur == mapid and _ssh_ok(
             ip, "test -e /userdata/store/maps/%s/map/%s.bkmap || "
                 "test -e /userdata/store/maps/%s.bkmap"
@@ -281,7 +281,7 @@ def restore_original_map(st, ip, mapid, bak_path, log):
                 return False
         end = time.time() + 20
         while time.time() < end:
-            mid = str(active_map_id(st) or "")
+            mid = str(active_map_id_raw(st) or "")
             if mid and mid != "0":
                 invalidate_shared_map()
                 _wait_idle(st, 10.0, None)
@@ -343,7 +343,7 @@ def _delete_current_map(st, log, ip=""):
     只卸载当前图, 多地图管理器回充后会从 store 自动选回旧图
     (2026-12-07 实测)。
     """
-    before = str(active_map_id(st) or "")
+    before = str(active_map_id_raw(st) or "")
     try:
         # 用 AP 上位机同款事件: /MapData/DeleteMap + {"JsonParam":"{}"}
         # (2026-12-07 7809 抓包确认)。旧的 /event/map_manager delete_map
@@ -358,13 +358,13 @@ def _delete_current_map(st, log, ip=""):
         return False
     for _ in range(12):
         time.sleep(0.5)
-        mid = str(active_map_id(st) or "")
+        mid = str(active_map_id_raw(st) or "")
         if mid in ("", "0") or (before and mid != before):
             log("[地图] 已删除当前地图")
             if ip and before:
                 delete_stored_map(ip, before, log)
             return True
-    log("[地图] 删除当前地图失败: mapID=%s" % (active_map_id(st) or "?"))
+    log("[地图] 删除当前地图失败: mapID=%s" % (active_map_id_raw(st) or "?"))
     return False
 
 
@@ -497,7 +497,7 @@ def pack_dedicated_backup(ip, log, st=None, mapid=None):
         log("[建图] 创建备份目录失败: %s" % DEDICATED_DIR)
         return ""
     ok = False
-    mapid = str(mapid or (active_map_id(st) if st is not None else "") or "")
+    mapid = str(mapid or (active_map_id_raw(st) if st is not None else "") or "")
     if st is not None:
         candidates = []
         path = saved_map_path(st, mapid)
@@ -557,7 +557,7 @@ def evict_oldest_map(st, log, protect=()):
     mid = str(item.get("mapId") or "")
     if not mid:
         return False
-    if mid == str(active_map_id(st) or ""):
+    if mid == str(active_map_id_raw(st) or ""):
         if not _delete_current_map(st, log):
             return False
         log("[地图] 槽位已满, 已删除最早的地图 %s" % mid)
@@ -604,7 +604,7 @@ def _upload_dedicated_map_once(st, svc, log, stopped=None):
     flag = _stop_flag(stopped)
     log("[地图] 准备从备份恢复专用图…")
     _stop_clean_idle(st, svc, 20.0, flag)
-    cur = str(active_map_id(st) or "")
+    cur = str(active_map_id_raw(st) or "")
     deleted = False
     if cur:
         log("[地图] 删除当前地图 %s 后加载专用图" % cur)
@@ -622,7 +622,7 @@ def _upload_dedicated_map_once(st, svc, log, stopped=None):
         while time.time() < end:
             if stopped is not None and stopped.is_set():
                 return ""
-            mid = str(active_map_id(st) or "")
+            mid = str(active_map_id_raw(st) or "")
             # ★ "0"/"" 是固件删除后的空图(见 _delete_current_map), 不能当
             #   上传成功; 也不能认可删除前的旧 mapID, 否则专用图没加载就
             #   当作恢复完成, 后续按错误地图算点位(2026-12-04 审查)。
@@ -785,7 +785,7 @@ def ensure_dedicated_map(st, svc, ip, log, stopped=None, mcu=None):
         log("[地图] 已上传随工具回充专用图: %s" % DEDICATED_BKMP)
         return DEDICATED_BKMP
     log("[地图] 未找到回充专用图, 从当前设备地图导出…")
-    mapid = str(active_map_id(st) or "")
+    mapid = str(active_map_id_raw(st) or "")
     if mapid:
         # 地图槽位满时 maps_info 可能注册不进去, 但 save 已经写出了
         # /userdata/store/maps/<id>/map/<id>.bkmap —— 直接复制文件也能用,
@@ -805,7 +805,7 @@ def build_dedicated_map(st, svc, ip, log, stopped=None, mcu=None):
     if not ensure_base_for_build(st, svc, log, stopped=stopped):
         log("[建图] 机器人未回到基站, 无法开始建图")
         return ""
-    old_mapid = str(active_map_id(st) or "")
+    old_mapid = str(active_map_id_raw(st) or "")
     log("[建图] 删除当前地图(mapID=%s), 开始探索建图"
         % (old_mapid or "?"))
     _delete_current_map(st, log)
@@ -822,7 +822,7 @@ def build_dedicated_map(st, svc, ip, log, stopped=None, mcu=None):
     def _save_new_map_on_exit(status):
         # 关键: 建图状态一结束就保存, 不能等回充到充电 —— 固件会在充电前
         # 自动切回旧地图, 那时读到的 mapID 已经是旧图了
-        mid = str(active_map_id(st) or "")
+        mid = str(active_map_id_raw(st) or "")
         log("[建图] 建图结束(%s), 立即保存新地图 mapID=%s"
             % (status_label(status) or status or "?", mid or "?"))
         if not mid:
@@ -847,7 +847,7 @@ def build_dedicated_map(st, svc, ip, log, stopped=None, mcu=None):
     # 回基站后等地图落盘; 如果建图结束时没保存成功, 再尝试一次
     _sleep(8, stopped)
     invalidate_shared_map()
-    mapid = built["mapid"] or str(active_map_id(st) or "")
+    mapid = built["mapid"] or str(active_map_id_raw(st) or "")
     log("[建图] 建图完成, 使用地图 mapID=%s" % (mapid or "?"))
     if mapid:
         path = ensure_map_saved(st, mcu, mapid, log)
@@ -1514,7 +1514,7 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
         # 重定位/回充测试统一先切仅扫模式再开始(用户 2026-12-07)
         set_sweep_only(svc, _log)
         # ★ 测试前先备份原地图: 测试会删当前/store 地图, 收尾要能加载回来
-        original_mapid = str(active_map_id(st) or "")
+        original_mapid = str(active_map_id_raw(st) or "")
         if original_mapid:
             original_bkmap = backup_original_map(ip, original_mapid, _log)
         result["original_mapid"] = original_mapid
@@ -1534,7 +1534,7 @@ def run_recharge_test(ip, nav_retries=3, timeout=180.0, out_dir=None,
             result["dedicated_bkmap"] = backup
             _sleep(STEP_GAP_S, stop_event)
         else:
-            mapid = str(active_map_id(st) or "")
+            mapid = str(active_map_id_raw(st) or "")
             bkmap = ""
         try:
             map_data, _mid, _bk, _can = read_active_map(
@@ -2033,7 +2033,9 @@ def _write_recharge_report(result, base, log_fn):
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", start_color="4472C4",
                                     end_color="4472C4")
-            cell.alignment = Alignment(horizontal="center")
+            cell.alignment = Alignment(horizontal="center", vertical="center",
+                                       wrap_text=True)
+        ws2.row_dimensions[1].height = 30
         limit = result.get("timeout_s")
         for r, item in enumerate(cases, 2):
             secs = item.get("seconds")
@@ -2050,12 +2052,19 @@ def _write_recharge_report(result, base, log_fn):
                     item.get("colli_dir"), item.get("colli_cnt"),
                     item.get("fault_text"), item.get("reason")]
             for c, v in enumerate(vals, 1):
-                ws2.cell(r, c, v)
+                cell = ws2.cell(r, c, v)
+                # 明细数据统一居中(用户 2026-12-09); 长文本换行, 不挤成一行
+                cell.alignment = Alignment(horizontal="center",
+                                           vertical="center", wrap_text=True)
             # 距基站固定显示 2 位小数(四舍五入后的值)
             if item.get("arrive_dist") is not None:
                 ws2.cell(r, 7).number_format = "0.00"
+        # 列宽: 短列收窄, 故障记录/失败原因留宽一点
+        widths = {1: 6, 2: 14, 3: 10, 4: 12, 5: 12, 6: 10, 7: 12,
+                  8: 12, 9: 10, 10: 12, 11: 10, 12: 32, 13: 32}
         for idx in range(1, len(headers) + 1):
-            ws2.column_dimensions[get_column_letter(idx)].width = 14
+            ws2.column_dimensions[get_column_letter(idx)].width = \
+                widths.get(idx, 14)
         wb.save(path)
         log_fn("[报告] %s" % path)
     except Exception as e:

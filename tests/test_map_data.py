@@ -59,6 +59,59 @@ def test_parse_map_tar_reads_record_bundle():
     assert data["charger_pose"] == [-0.75, -0.06]
 
 
+def test_active_map_id_falls_back_to_maps_info():
+    """GetMapInfo 偶发为空时, 不能直接判“设备无地图”(用户 2026-12-08)."""
+    from core.apos import map_data
+
+    class St:
+        def call_service(self, *_a, **_k):
+            return {}
+
+        def read_file_bytes(self, path, timeout_ms=0):
+            if path.endswith("maps_info.json"):
+                return json.dumps({"maps": [
+                    {"mapId": 111, "tag": 1},
+                    {"mapId": 222, "tag": 9},
+                ]}).encode()
+            raise OSError(path)
+
+    assert map_data.active_map_id(St()) == "222"
+
+
+def test_active_map_without_bkmap_falls_back_to_saved_map():
+    """活动图是建图临时图(没有 bkmap)时, 用清单里最近保存的地图(10.123 实测)."""
+    from core.apos import map_data
+    raw, _seg = _map_tar_bytes()
+
+    class St:
+        def call_service(self, *_a, **_k):
+            return {"data": {"Mapinfo": {"mapID": 999, "width": 400,
+                                        "height": 400,
+                                        "xmin": -10.0, "ymin": -10.0}}}
+
+        def read_file_bytes(self, path, timeout_ms=0, max_bytes=None):
+            if path.endswith("multi_map_info.json"):
+                return json.dumps({"111": {
+                    "mapId": 111, "updateTime": 5,
+                    "bkmapPath": "/userdata/store/maps/111.bkmap"}}).encode()
+            if path.endswith("maps_info.json"):
+                return b""
+            if "999" in path:
+                return b""                 # 活动临时图没有 bkmap
+            if path.endswith("111.bkmap"):
+                return raw
+            return b""
+
+        def file_size(self, *_a, **_k):
+            return -1
+
+    data, mapid, bkmap, _can = map_data.read_active_map(
+        St(), need_pack_info=False)
+    assert mapid == "111"
+    assert (data["width"], data["height"]) == (4, 3)
+    assert bkmap.endswith("111.bkmap")
+
+
 def test_fetch_map_reuses_shared_stream(monkeypatch):
     """有共享推送流时直接用同一句柄读地图，不再新开 libapos 会话。"""
     import core.apos.map_data as md
@@ -78,7 +131,9 @@ def test_fetch_map_reuses_shared_stream(monkeypatch):
     monkeypatch.setattr("core.apos.stream.UploadStream", boom)
     data = md.fetch_map("1.2.3.4", stream=St())
     assert (data["width"], data["height"]) == (4, 3)
-    assert used == [md.MAP_TAR_PATH]
+    # GetMapInfo 为空时会先探测地图清单文件, 但整包只读一次 record
+    assert used[-1] == md.MAP_TAR_PATH
+    assert used.count(md.MAP_TAR_PATH) == 1
 
 
 def test_fetch_map_prefers_apos_and_falls_back_to_ssh(monkeypatch):
@@ -483,3 +538,33 @@ def test_connect_reports_failure_only_after_all_passwords(monkeypatch):
     c, err = md._connect("1.2.3.4", 1)
     assert c is None and isinstance(err, RuntimeError)
     assert tried == ["inmotion123", "autopack1688", ""]
+
+
+def test_connect_retries_banner_error_once(monkeypatch):
+    """dropbear banner 被 reset 时, 不要换密码狂试, 退避后整体重试一次."""
+    import paramiko
+    from core.apos import map_data
+    calls = []
+
+    class FakeClient:
+        def __init__(self):
+            calls.append(1)
+
+        def set_missing_host_key_policy(self, *_a, **_k):
+            pass
+
+        def connect(self, *_a, **_k):
+            if len(calls) == 1:
+                raise paramiko.ssh_exception.SSHException(
+                    "Error reading SSH protocol banner")
+
+        def get_transport(self):
+            return None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(paramiko, "SSHClient", FakeClient)
+    client, err = map_data._connect("1.2.3.4", 1)
+    assert client is not None and err is None
+    assert len(calls) == 2
