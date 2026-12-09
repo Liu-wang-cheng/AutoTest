@@ -1,7 +1,7 @@
 name: 钉钉通知自检
 
-# 手动触发: 用**调试群**机器人发一条版本通知, 验证 webhook/secret/内容组装是否正常。
-# 正式发版仍用 RELEASE secrets(见 release.yml), 两者互不影响。
+# 手动触发: 用调试群或正式群机器人发一条版本通知, 验证 webhook/secret/内容组装。
+# 正式发版仍由 release.yml 自动发送(失败会重试并让 job 失败)。
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +10,14 @@ on:
         required: true
         default: "2.0.57"
         type: string
+      target:
+        description: 发送到哪个群
+        required: true
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
 
 permissions:
   contents: read
@@ -25,14 +33,25 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: 发送调试群通知
+      - name: 发送钉钉通知
         shell: pwsh
         env:
-          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
-          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          TARGET: ${{ inputs.target }}
+          DEBUG_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DEBUG_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          RELEASE_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK_RELEASE }}
+          RELEASE_SECRET: ${{ secrets.DINGTALK_SECRET_RELEASE }}
         run: |
+          if ($env:TARGET -eq 'release') {
+            $env:DINGTALK_WEBHOOK = $env:RELEASE_WEBHOOK
+            $env:DINGTALK_SECRET = $env:RELEASE_SECRET
+          } else {
+            $env:DINGTALK_WEBHOOK = $env:DEBUG_WEBHOOK
+            $env:DINGTALK_SECRET = $env:DEBUG_SECRET
+          }
           if (-not $env:DINGTALK_WEBHOOK) {
-            Write-Host "未配置调试钉钉机器人(DINGTALK_WEBHOOK)，跳过"
-            exit 0
+            Write-Error "未配置 $($env:TARGET) 钉钉机器人 webhook"
+            exit 1
           }
           python tools/notify_release.py --version ${{ inputs.version }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

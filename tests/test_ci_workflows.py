@@ -117,6 +117,29 @@ def test_real_smoke_never_runs_on_fork_pull_requests():
     assert "schedule" not in triggers, "定时真机冒烟已取消, 不应再出现 schedule 触发"
 
 
+def test_release_dingtalk_notification_failure_is_visible():
+    """★ 2026-12-09: 通知脚本异常被 continue-on-error 吞掉, 群里没消息但 job 绿。
+    现在必须重试, 仍失败则步骤失败, 让发版人能检查到."""
+    data, _text = _load("release.yml")
+    steps = data["jobs"]["release"]["steps"]
+    notify = next(s for s in steps if s.get("name") == "钉钉发布通知")
+    assert not notify.get("continue-on-error"), \
+        "钉钉通知失败不能让 job 显示成功(用户要求检查是否发送成功)"
+    env = notify.get("env") or {}
+    assert "DINGTALK_WEBHOOK_RELEASE" in str(env), "正式群要用 RELEASE secrets"
+    run = notify.get("run") or ""
+    assert "exit 1" in run and "for (" in run, "要有失败重试并最终报错"
+
+
+def test_notify_selftest_supports_both_groups():
+    """通知自检要能选调试群/正式群, 补发正式群通知时用."""
+    data, text = _load("notify-test.yml")
+    dispatch = (data.get("on") or data.get(True) or {})["workflow_dispatch"]
+    target = dispatch["inputs"]["target"]
+    assert "debug" in target["options"] and "release" in target["options"]
+    assert "DINGTALK_WEBHOOK_RELEASE" in text and "DINGTALK_WEBHOOK" in text
+
+
 def test_real_smoke_probes_device_and_uploads_scene():
     """★ 设备没起来要**明说**, 不能笼统报"用例失败"; 失败要把现场带回来"""
     _data, text = _load("real-smoke.yml")

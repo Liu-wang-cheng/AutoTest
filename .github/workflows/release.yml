@@ -201,18 +201,28 @@ jobs:
       # 用户 2026-12-04: 发布成功后给钉钉群发"工具名称+版本号+变更摘要"。
       # ★ 正式发布用**正式机器人**的 secret(_RELEASE); 调试/测试仍用
       #   DINGTALK_WEBHOOK / DINGTALK_SECRET(调试群), 两者互不打扰。
-      # ★ 通知失败绝不能影响发版(continue-on-error); secrets 不能写进 if:,
-      #   所以"没配 webhook 就跳过"放在 run 里判断。
+      # ★ 2026-12-09 用户要求: 通知是否发送成功必须能检查出来 —— 原来的
+      #   continue-on-error 把脚本异常吞成 success, 发版成功但群里没消息。
+      #   现在失败会重试 3 次, 仍失败则本步骤失败(发版资产已上传, 不影响已发布版本)。
       - name: 钉钉发布通知
         if: github.event.inputs.dry_run != 'true'
-        continue-on-error: true
         shell: pwsh
         env:
           DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK_RELEASE }}
           DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET_RELEASE }}
         run: |
           if (-not $env:DINGTALK_WEBHOOK) {
-            Write-Host "未配置正式钉钉机器人(DINGTALK_WEBHOOK_RELEASE)，跳过钉钉通知"
-            exit 0
+            Write-Error "未配置正式钉钉机器人(DINGTALK_WEBHOOK_RELEASE)，无法发送发布通知"
+            exit 1
           }
-          python tools/notify_release.py --version ${{ steps.ver.outputs.VERSION }}
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            python tools/notify_release.py --version ${{ steps.ver.outputs.VERSION }}
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "钉钉通知第 $i 次失败(exit $LASTEXITCODE)，10 秒后重试"
+            Start-Sleep -Seconds 10
+          }
+          if (-not $ok) {
+            Write-Error "钉钉发布通知发送失败(已重试 3 次)"
+            exit 1
+          }
