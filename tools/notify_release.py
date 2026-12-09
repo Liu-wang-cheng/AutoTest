@@ -22,9 +22,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib import parse, request
 
-from core.console import force_utf8_stdout
-
+# ★ 以 `python tools/notify_release.py` 直接运行时, sys.path[0] 是 tools/ 而不是
+#   仓库根 → `import core` 会失败(2026-12-09 发版实测钉钉通知因此没发出去)。
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.console import force_utf8_stdout  # noqa: E402
+
 TOOL_NAME = "AP自动化测试平台"
 CST = timezone(timedelta(hours=8))
 

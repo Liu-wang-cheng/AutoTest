@@ -1,0 +1,38 @@
+name: 钉钉通知自检
+
+# 手动触发: 用**调试群**机器人发一条版本通知, 验证 webhook/secret/内容组装是否正常。
+# 正式发版仍用 RELEASE secrets(见 release.yml), 两者互不影响。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 通知里显示的版本号(默认当前版本)
+        required: true
+        default: "2.0.57"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: 发送调试群通知
+        shell: pwsh
+        env:
+          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+        run: |
+          if (-not $env:DINGTALK_WEBHOOK) {
+            Write-Host "未配置调试钉钉机器人(DINGTALK_WEBHOOK)，跳过"
+            exit 0
+          }
+          python tools/notify_release.py --version ${{ inputs.version }}

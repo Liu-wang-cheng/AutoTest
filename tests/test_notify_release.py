@@ -93,3 +93,20 @@ def test_cli_sends_signed_payload(monkeypatch):
     assert "timestamp=" in seen["url"] and "sign=" in seen["url"]
     assert seen["payload"]["msgtype"] == "markdown"
     assert "AP自动化测试平台 v2.0.57" in seen["payload"]["markdown"]["text"]
+
+
+def test_script_runs_when_invoked_as_file():
+    """★ 2026-12-09 发版实测: `python tools/notify_release.py` 时 sys.path[0]
+    是 tools/, `import core` 失败 → 钉钉通知没发出去。脚本必须自己补仓库根."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    r = subprocess.run(
+        [sys.executable, "tools/notify_release.py",
+         "--version", "2.0.57", "--dry-run",
+         "--version-json", "version.json"],
+        cwd=root, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "AP自动化测试平台 v2.0.57" in r.stdout
