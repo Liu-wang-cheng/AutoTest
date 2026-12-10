@@ -75,7 +75,7 @@ def test_release_workflow_permissions_and_guards():
     # ★ 全自动(用户 2026-10-16): 不设 Environment 审批闸门; 但要有 dry_run 演练路径,
     #   否则"验证流水线"就等于"真发一版"
     assert "environment:" not in text, "用户要求全自动, 不该有审批闸门"
-    assert "dry_run" in text and "--pack-only" in text, "要有 dry_run 演练(只打包不发布)"
+    assert "dry_run" in text, "要有 dry_run 演练(只跑测试, 不发布)"
     assert "ref: master" in text, "始终基于 master 发版"
     triggers = data.get("on") or data.get(True) or {}
     assert "push" not in triggers, \
@@ -115,6 +115,20 @@ def test_real_smoke_never_runs_on_fork_pull_requests():
     # 定时已关闭(用户 2026-10-28 要求): 只在需要时手动跑, 不再每天占用设备。
     # 要恢复定时时, 同步改这条守护和 workflow 顶部说明。
     assert "schedule" not in triggers, "定时真机冒烟已取消, 不应再出现 schedule 触发"
+
+
+def test_release_reuses_passed_tests_and_dry_run_skips_pack():
+    """dry-run 只跑测试; 正式发版复用同提交已通过的测试, 不重复 16 分钟."""
+    data, text = _load("release.yml")
+    assert "--pack-only" not in text, "dry-run 不再打包"
+    assert "SKIP_PYTEST" in text and "tests.yml/runs?head_sha=" in text
+    steps = data["jobs"]["release"]["steps"]
+    pytest_step = next(s for s in steps if s.get("name") == "跑测试")
+    assert "SKIP_PYTEST" in str(pytest_step.get("if") or "")
+    for name in ("Nuitka 打包(启动器 + _internal → zip)",
+                 "打包冒烟(静态资源 + 离屏启动)"):
+        step = next(s for s in steps if s.get("name") == name)
+        assert "dry_run" in str(step.get("if") or ""), name + " 演练时不打包"
 
 
 def test_release_dingtalk_notification_failure_is_visible():

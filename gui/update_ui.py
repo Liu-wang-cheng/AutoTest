@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 """与界面主题一致的更新弹窗（从 main_window 拆出，控制主窗口行数）。"""
-from PySide6.QtWidgets import QMessageBox
-
 
 def setup_update_check(win):
     """初始化 OTA 定时器(登录成功后主窗口才创建, 所以这里可以直接启用)."""
@@ -35,58 +33,107 @@ def setup_update_check(win):
 
 def update_message(parent, heading, body="", kind="info", buttons=None,
                    default=0):
-    """主题化 QMessageBox；返回被点击按钮的文本。"""
-    box = QMessageBox(parent)
-    box.setWindowTitle("检查更新")
-    box.setIcon({"info": QMessageBox.Information, "warn": QMessageBox.Warning,
-                 "error": QMessageBox.Critical}.get(kind, QMessageBox.Information))
-    box.setText(f"<div style='font-size:14px;font-weight:bold;color:#1f2937'>{heading}</div>")
-    if body:
-        box.setInformativeText(body)
-    box.setStyleSheet("""
-        QMessageBox { background: #ffffff; }
-        QMessageBox QLabel { color: #475569; font-family: "Microsoft YaHei UI";
-                             font-size: 12px; line-height: 160%; }
-        QMessageBox QPushButton {
-            background: #ffffff; border: 1px solid #d9dee6; border-radius: 6px;
-            padding: 6px 20px; color: #333; min-width: 80px;
-        }
-        QMessageBox QPushButton:hover { border-color: #2563eb; color: #2563eb; }
-        QMessageBox QPushButton#primaryBtn {
-            background: #2563eb; color: white; border: none; font-weight: bold;
-        }
-        QMessageBox QPushButton#primaryBtn:hover { background: #1d4fd7; }
+    """主题化更新/提示弹窗(AP 上位机风格); 返回被点击按钮的文本."""
+    from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
+                                   QTextBrowser, QVBoxLayout, QWidget)
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("检查更新")
+    dialog.setMinimumWidth(480)
+    dialog.setMaximumWidth(620)
+    dialog.setStyleSheet("""
+        QDialog { background: #f4f6f9; }
+        QWidget#updateCard { background: #ffffff; border: 1px solid #e4e8ee;
+                             border-radius: 10px; }
+        QLabel#updateTitle { color: #1e293b; font-size: 16px;
+                             font-weight: 700; }
+        QLabel#updateAccent { font-size: 20px; }
+        QTextBrowser { background: #f8fafc; border: 1px solid #e4e8ee;
+                       border-radius: 6px; color: #475569; font-size: 12px;
+                       padding: 6px; }
+        QPushButton { background: #ffffff; border: 1px solid #d9dee6;
+                      border-radius: 6px; padding: 7px 18px; color: #475569; }
+        QPushButton:hover { border-color: #2563eb; color: #2563eb; }
+        QPushButton#primaryBtn { background: #2563eb; color: #ffffff;
+                                 border: none; font-weight: 600; }
+        QPushButton#primaryBtn:hover { background: #1d4fd7; }
     """)
+    root = QVBoxLayout(dialog)
+    root.setContentsMargins(14, 14, 14, 14)
+    card = QWidget()
+    card.setObjectName("updateCard")
+    root.addWidget(card)
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(20, 18, 20, 16)
+    lay.setSpacing(10)
+
+    head = QHBoxLayout()
+    accent = QLabel({"info": "🔔", "warn": "⚠", "error": "⛔"}.get(kind, "🔔"))
+    accent.setObjectName("updateAccent")
+    head.addWidget(accent)
+    title = QLabel(str(heading or "提示"))
+    title.setObjectName("updateTitle")
+    title.setWordWrap(True)
+    head.addWidget(title, 1)
+    lay.addLayout(head)
+
+    text = QTextBrowser()
+    text.setReadOnly(True)
+    text.setOpenExternalLinks(False)
+    text.setFrameShape(QTextBrowser.NoFrame)
+    text.setHtml(_body_html(body))
+    text.setMinimumHeight(72)
+    text.setMaximumHeight(260)
+    lay.addWidget(text)
+
+    row = QHBoxLayout()
+    row.addStretch(1)
     texts = list(buttons or ["知道了"])
     made = []
     for i, t in enumerate(texts):
-        b = box.addButton(t, QMessageBox.AcceptRole if i == default
-                          else QMessageBox.RejectRole)
+        b = QPushButton(str(t))
         if i == default:
             b.setObjectName("primaryBtn")
+            b.setDefault(True)
+        b.clicked.connect(lambda _c=False, txt=str(t): _done(txt))
+        row.addWidget(b)
         made.append(b)
-    box.setDefaultButton(made[default])
-    parent.raise_()
-    parent.activateWindow()
-    box.raise_()
-    box.activateWindow()
-    # ★ 居中到屏幕正中间(用户 2026-12-01: 更新弹窗原来跑到左上角)。
-    #   QMessageBox 自己按父窗口定位, 父窗口最大化/被移动时会被 Qt 夹到
-    #   屏幕左上角; 弹窗显示后再移动一次, 用屏幕可用区域居中。
+    lay.addLayout(row)
+
+    picked = {"value": ""}
+
+    def _done(value):
+        picked["value"] = value
+        dialog.accept()
+
+    dialog.raise_()
+    dialog.activateWindow()
     from PySide6.QtCore import QTimer
 
     def _center():
-        scr = box.screen()
+        scr = dialog.screen()
         if scr is None:
             return
-        geo = box.frameGeometry()
+        geo = dialog.frameGeometry()
         geo.moveCenter(scr.availableGeometry().center())
-        box.move(geo.topLeft())
+        dialog.move(geo.topLeft())
 
     QTimer.singleShot(0, _center)
-    box.exec()
-    clicked = box.clickedButton()
-    for b, t in zip(made, texts):
-        if b is clicked:
-            return t
-    return ""
+    dialog.exec()
+    return picked["value"]
+
+
+def _body_html(body):
+    import html
+    lines = [ln.strip() for ln in str(body or "").splitlines()]
+    parts = []
+    for line in lines:
+        if not line:
+            parts.append("<br>")
+        elif line.startswith("- "):
+            parts.append("• " + html.escape(line[2:]) + "<br>")
+        elif line.endswith("：") or line.endswith(":"):
+            parts.append("<b>" + html.escape(line) + "</b><br>")
+        else:
+            parts.append(html.escape(line) + "<br>")
+    return "".join(parts) or "&nbsp;"

@@ -26,7 +26,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: 演练(只打包、传 artifact, **不发布**)
+        description: 演练(只跑测试, 不打包/不发布)
         required: false
         default: false
         type: boolean
@@ -166,28 +166,41 @@ jobs:
           "VERSION=$v" >> $env:GITHUB_OUTPUT
 
       # ★ 发版包从 v2.0.54 起用 Nuitka(启动器 + _internal 布局), 不再跑 build.bat。
+      # ★ 2026-12-10: 同一提交已通过「测试」workflow 时复用结果, 不重复跑 16 分钟;
+      #   dry-run 只跑测试(不打包), 正式发版才打包一次。
+      - name: 检查本提交是否已通过测试
+        if: github.event.inputs.dry_run != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $sha = "${{ github.sha }}"
+          $headers = @{ Authorization = "token $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          $url = "https://api.github.com/repos/${{ github.repository }}/actions/workflows/tests.yml/runs?head_sha=$sha&status=completed&per_page=10"
+          try {
+            $runs = Invoke-RestMethod -Headers $headers -Uri $url
+            $ok = @($runs.workflow_runs | Where-Object { $_.conclusion -eq "success" } | Select-Object -First 1)
+            if ($ok.Count -gt 0) {
+              "SKIP_PYTEST=1" >> $env:GITHUB_ENV
+              Write-Host "本提交已有通过的测试($($ok[0].id))，复用结果，跳过全量 pytest"
+            } else {
+              Write-Host "本提交没有通过的测试记录，本次将跑全量 pytest"
+            }
+          } catch {
+            Write-Host "查询测试记录失败，保险起见本次跑全量 pytest: $_"
+          }
+
       - name: 跑测试
+        if: env.SKIP_PYTEST != '1'
         run: python -m pytest -q --timeout=180
 
       - name: "Nuitka 打包(启动器 + _internal → zip)"
+        if: github.event.inputs.dry_run != 'true'
         run: python tools/build_nuitka.py --pack
 
       - name: 打包冒烟(静态资源 + 离屏启动)
+        if: github.event.inputs.dry_run != 'true'
         run: python tools/smoke_nuitka.py
-
-      - name: "演练: 只打包(不发布)"
-        if: github.event.inputs.dry_run == 'true'
-        shell: cmd
-        run: python tools/release.py --pack-only --version ${{ steps.ver.outputs.VERSION }}
-
-      - name: "演练: 上传 zip 供下载(不发布)"
-        if: github.event.inputs.dry_run == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: AutoTest-dryrun-${{ github.run_id }}
-          path: dist/AutoTest_v*.zip
-          retention-days: 3
-          if-no-files-found: error
 
       - name: 发布(传 Release → 更新 version.json → 打 tag → 验下载链路)
         if: github.event.inputs.dry_run != 'true'

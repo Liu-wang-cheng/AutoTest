@@ -1096,10 +1096,16 @@ def apply_update_and_restart(win):
     #   而不是崩溃(见 core/crashlog.py)。
     log.info("[退出] 应用更新: 已启动替换脚本, 本进程即将退出并自动重启")
     import subprocess
+    # ★ 不弹 cmd 黑框(用户 2026-12-10): 用 CREATE_NO_WINDOW 隐藏控制台,
+    #   输出全部丢弃; 替换脚本不需要交互。
     subprocess.Popen(
         ["cmd", "/c", bat],
-        creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP,
+        creationflags=subprocess.CREATE_NO_WINDOW
+        | subprocess.CREATE_NEW_PROCESS_GROUP,
         cwd=os.path.dirname(bat),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
     os._exit(0)
 
