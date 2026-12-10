@@ -3,6 +3,35 @@
 from PySide6.QtWidgets import QMessageBox
 
 
+def setup_update_check(win):
+    """初始化 OTA 定时器(登录成功后主窗口才创建, 所以这里可以直接启用)."""
+    from PySide6.QtCore import QTimer
+    from core import updater
+    from core.driver import load_config
+
+    try:
+        conf = updater.load_update_config(load_config())
+        hours = float(conf.get("check_interval_hours")
+                      or updater.CHECK_INTERVAL_HOURS)
+    except Exception:
+        hours = float(updater.CHECK_INTERVAL_HOURS)
+    win._update_thread = None
+    win._update_manual = False
+    win._update_prompt_open = False
+    win._ready_prompted_version = ""
+    win._update_enabled = True
+    win._update_timer = QTimer(win)
+    win._update_timer.setInterval(max(1, int(hours * 3600 * 1000)))
+    win._update_timer.timeout.connect(win._check_update_now)
+    win._update_timer.start()
+    win._first_check_timer = QTimer(win)
+    win._first_check_timer.setSingleShot(True)
+    win._first_check_timer.setInterval(3000)
+    win._first_check_timer.timeout.connect(win._check_update_now)
+    win._first_check_timer.start()
+    win._setup_backup_cleanup()
+
+
 def update_message(parent, heading, body="", kind="info", buttons=None,
                    default=0):
     """主题化 QMessageBox；返回被点击按钮的文本。"""

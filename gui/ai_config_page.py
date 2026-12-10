@@ -420,6 +420,13 @@ class AiConfigPage(QWidget):
                             "（带「1M」标记的为 1M 上下文）")
         self.status.setStyleSheet("color:#16a34a;font-size:12px;")
 
+    def shutdown(self):
+        t = self._fetch_worker
+        if t is not None and t.isRunning():
+            t.wait(10000)
+            if t.isRunning():
+                t.wait()
+
     def _on_models_failed(self, message):
         self.fetch_btn.setEnabled(True)
         self.fetch_btn.setText("获取模型")

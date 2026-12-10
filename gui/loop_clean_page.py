@@ -30,6 +30,24 @@ from gui.area_cell import (AreaCell, MapCacheMixin, NO_MAP_MESSAGE,
 from gui.map_picker import MapSelectorDialog
 from gui.widgets import EnableButton, NoWheelComboBox
 
+_CLEAN_TYPE_NAMES = {
+    "total": "全局清扫", "rooms": "选区清扫", "zones": "划区清扫",
+    "point": "定点清扫", "curpoint": "定点清扫", "explore": "快速建图",
+}
+
+
+def _status_text_with_type(status, combo):
+    """状态后面带上具体清扫类型, 例如「清扫中（选区清扫）」(用户 2026-12-10)."""
+    text = _status_label(status) if status else ""
+    if "clean" not in str(status) or not combo:
+        return text
+    try:
+        clean_type = str(combo[3])
+    except (IndexError, TypeError):
+        return text
+    name = _CLEAN_TYPE_NAMES.get(clean_type)
+    return "%s（%s）" % (text, name) if name else text
+
 MODE_ITEMS = (
     ("仅扫", "sweepOnly"),
     ("扫拖", "sweepMop"),
@@ -280,8 +298,9 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         for i, (key, label) in enumerate((
                 ("combo", "当前组合"), ("battery", "电量"),
                 ("status", "状态"), ("round", "当前轮次"),
-                ("rounds", "已完成轮次"), ("round_time", "本轮时长"),
-                ("area", "清扫面积"), ("errors", "报错次数"))):
+                ("rounds", "已完成轮次"), ("round_time", "本轮时长"), ("total_time", "累计时长"),
+                ("area", "清扫面积"), ("slam_area", "SLAM面积"),
+                ("errors", "报错次数"))):
             cap = QLabel(label)
             cap.setStyleSheet("color:#94a3b8;font-size:11px;")
             val = QLabel("—")
@@ -800,18 +819,26 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         self.metrics["battery"].setText(
             "%d%%" % b if isinstance(b, int) and b >= 0 else "—")
         status = str(s.get("status") or "")
-        self.metrics["status"].setText(
-            _status_label(status) if status else "—")
+        status_text = _status_text_with_type(status, combo)
+        self.metrics["status"].setText(status_text or "—")
         self.metrics["round"].setText(str(s.get("round") or "—"))
         self.metrics["rounds"].setText(str(s.get("rounds") or 0))
-        self.metrics["round_time"].setText(
-            _fmt_duration(s.get("round_seconds") or 0))
+        # 优先用设备自己统计的清扫时间(暂停不计时), 取不到再退回墙钟
+        seconds = s.get("clean_time_s")
+        if not isinstance(seconds, (int, float)):
+            seconds = s.get("round_seconds") or 0
+        self.metrics["round_time"].setText(_fmt_duration(seconds))
+        self.metrics["total_time"].setText(
+            _fmt_duration(s.get("total_seconds") or 0))
         self.metrics["errors"].setText(str(s.get("errors") or 0))
         area = s.get("clean_area_m2")
         self.metrics["area"].setText(
             ("%.2f m²" % area) if isinstance(area, (int, float)) else "—")
+        slam = s.get("slam_area_m2")
+        self.metrics["slam_area"].setText(
+            ("%.2f m²" % slam) if isinstance(slam, (int, float)) else "—")
         if status:
-            self.state_label.setText("● " + _status_label(status))
+            self.state_label.setText("● " + status_text)
             color = "#16a34a" if "clean" in status else "#2563eb"
             if status == "work_status_error":
                 color = "#dc2626"
@@ -855,6 +882,8 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         if self.is_running():
             self.worker.stop()
             self.worker.wait(10000)
+            if self.worker is not None and self.worker.isRunning():
+                self.worker.wait()   # 运行中的 QThread 被析构会 qFatal
         self.runningChanged.emit(False)
 
 

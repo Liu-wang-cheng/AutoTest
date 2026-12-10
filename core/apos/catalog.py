@@ -152,7 +152,7 @@ VALUE_LABELS = {
     "work_status_collect_dust": "集尘中",
     "work_status_cut_hair": "割毛发",
     # 厂商枚举里的其余工作状态(用户 2026-11-18)
-    "work_status_area_clean": "划区清扫中",
+    "work_status_area_clean": "清扫中",   # 选区/划区都可能上报它, 具体类型看 clean_start
     "work_status_segment_clean": "分区清扫中",
     "work_status_curpoint_clean": "定点清扫中",
     "work_status_back_charge": "回充中",
@@ -415,7 +415,23 @@ def _vendor_groups():
     return out
 
 
-PARAM_GROUPS = CURATED_GROUPS + _vendor_groups() + [MCU_GROUP]
+#: 清扫进度(不是 APOS 属性, 由固件进度文件经 SDK 读取后注入快照)
+CLEAN_PROGRESS_GROUP = {"name": "清扫进度", "items": [
+    {"name": "清扫面积", "path": "/CleanTask/CleanTaskInfo",
+     "field": "CleanAreaTotal", "unit": "m²"},
+    {"name": "清扫时间", "path": "/CleanTask/CleanTaskInfo",
+     "field": "CleanTimeTotal", "unit": "分钟", "format": "minutes"},
+    {"name": "SLAM地图面积", "path": "/CleanProgress/SlamArea", "unit": "m²"},
+]}
+
+
+def is_synthetic_path(path):
+    """本工具本地计算/注入的参数(不订阅 APOS)."""
+    return str(path or "").startswith("/CleanProgress/")
+
+
+PARAM_GROUPS = ([CLEAN_PROGRESS_GROUP] + CURATED_GROUPS + _vendor_groups()
+                + [MCU_GROUP])
 
 
 CURVE_PAGES = [
@@ -623,7 +639,7 @@ def all_param_paths():
     out = []
     for group in PARAM_GROUPS:
         for item in group["items"]:
-            if is_mcu_path(item["path"]):
+            if is_mcu_path(item["path"]) or is_synthetic_path(item["path"]):
                 continue
             if item["path"] not in out:
                 out.append(item["path"])
@@ -683,6 +699,16 @@ def all_monitor_paths():
     return paths
 
 
+def _format_duration_seconds(value):
+    try:
+        total = max(0, int(float(value)))
+    except (TypeError, ValueError):
+        return str(value)
+    h, rem = divmod(total, 3600)
+    m, sec = divmod(rem, 60)
+    return ("%d:%02d:%02d" % (h, m, sec)) if h else ("%d:%02d" % (m, sec))
+
+
 def display_value(item, snapshot):
     """把一条参数值转成表格显示文本（支持 field / JSON / 状态翻译）。"""
     ok = snapshot.get("ok", {}) if snapshot else {}
@@ -722,6 +748,20 @@ def display_value(item, snapshot):
         except Exception:
             pass
         return translate_value(item["path"], raw)
+    fields = item.get("fields") or ([field] if field else [])
+    if fields and isinstance(raw, dict):
+        for name in fields:
+            if name in raw:
+                value = raw[name]
+                if item.get("format") == "duration":
+                    return _format_duration_seconds(value)
+                if item.get("format") == "minutes":
+                    try:
+                        return "%.1f" % (float(value) / 60.0)
+                    except (TypeError, ValueError):
+                        return str(value)
+                return str(value)
+        return ""
     if field:
         try:
             data = json.loads(raw) if isinstance(raw, str) else raw

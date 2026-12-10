@@ -33,7 +33,7 @@ from gui.case_files import CaseFileMixin, battery_start_options
 from gui.report_panel import ReportsPanel
 from gui.runner_thread import RunWorker
 from gui.app_pages import install_pages
-from gui.update_ui import update_message
+from gui.update_ui import setup_update_check, update_message
 from gui.window_state import (clamp_to_screen, install_autosave,
                               restore_geometry, save_geometry)
 
@@ -122,6 +122,8 @@ class MainWindow(CaseFileMixin, QMainWindow):
         self.render_cards()
         self._fill_env_from_config()
         self._attach_log_handler()      # core 日志 → 运行日志页签
+        # ★ OTA 检查必须等登录成功后才开始(用户 2026-12-10): 登录前不建线程/不访问网络
+        self._update_enabled = False
         self._setup_update_check()      # OTA: 启动后延迟检查 + 每 8 小时自动检测
 
     # ── 顶部工具栏 ──
@@ -131,42 +133,13 @@ class MainWindow(CaseFileMixin, QMainWindow):
                         default=0):
         return update_message(self, heading, body, kind, buttons, default)
 
-    def _setup_update_check(self):
-        """启动后延迟检查一次, 之后每 N 小时自动检测(用户要求)。
+    def enable_update_check(self):
+        """登录成功后允许 OTA 检查(之前只建定时器, 不发起网络请求)."""
+        self._update_enabled = True
 
-        ★ 延迟几秒再查: 首次检查要并发测多个镜像, 放在窗口刚显示时做会拖慢启动感知。
-        ★ 定时器周期取配置里的 check_interval_hours(默认 8) —— 程序挂在测试机上常年
-          不关时靠它持续覆盖; 只靠"启动时检查"对这种情况只生效一次。
-        """
-        from core import updater
-        try:
-            conf = updater.load_update_config(load_config())
-            hours = float(conf.get("check_interval_hours")
-                          or updater.CHECK_INTERVAL_HOURS)
-        except Exception:
-            hours = float(updater.CHECK_INTERVAL_HOURS)
-        self._update_thread = None
-        self._update_manual = False      # 本次检查是用户手动点的?(手动必须有反馈)
-        # ★ OTA 弹窗去重(用户 2026-11-30: 弹窗只能有一个、不能重复弹):
-        #   · _update_prompt_open —— 弹窗没关时又收到检查结果, 不再叠第二个;
-        #   · _ready_prompted_version —— "更新包已下载"自动提示过的版本;
-        #   · 用户点过「稍后」的版本存进 QSettings, 重启后也不再为同一版本自动弹窗。
-        self._update_prompt_open = False
-        self._ready_prompted_version = ""
-        self._update_timer = QTimer(self)
-        self._update_timer.setInterval(max(1, int(hours * 3600 * 1000)))
-        self._update_timer.timeout.connect(self._check_update_now)
-        self._update_timer.start()
-        # 首次检查用**独立且可停止**的定时器, 不用 QTimer.singleShot:
-        # singleShot 没有句柄、取消不掉, 而它 3 秒后会在测试运行期间触发一次真实
-        # 网络检查(并可能走到模态弹窗), 污染后面的测试(实测: 与 test_preconditions
-        # 同跑时后者卡死)。
-        self._first_check_timer = QTimer(self)
-        self._first_check_timer.setSingleShot(True)
-        self._first_check_timer.setInterval(3000)      # 启动 3 秒后查一次
-        self._first_check_timer.timeout.connect(self._check_update_now)
-        self._first_check_timer.start()
-        self._setup_backup_cleanup()
+    def _setup_update_check(self):
+        """OTA 定时器初始化(实现见 gui/update_ui.setup_update_check)."""
+        setup_update_check(self)
 
     #: 窗口稳定运行多久之后, 才认定"这次更新确实成功了"
     BACKUP_CLEANUP_DELAY_MS = 120_000
@@ -213,6 +186,9 @@ class MainWindow(CaseFileMixin, QMainWindow):
 
         正在跑用例时**整轮跳过**(用户要求: 执行期间不检测新版本)。
         """
+        if not getattr(self, "_update_enabled", False):
+            log.debug("[更新] 登录尚未完成, 跳过本次检查")
+            return False
         if self.worker:
             log.info("[更新] 正在执行用例, 跳过本次检查")
             return False
@@ -2924,11 +2900,23 @@ class MainWindow(CaseFileMixin, QMainWindow):
         except Exception:
             pass
         self.device_page.shutdown()
+        for page in (getattr(self, "recharge_page", None),
+                     getattr(self, "reloc_page", None),
+                     getattr(self, "endurance_page", None),
+                     getattr(self, "loop_page", None),
+                     getattr(self, "ai_page", None)):
+            if page is not None and hasattr(page, "shutdown"):
+                try:
+                    page.shutdown()
+                except Exception:
+                    pass
         if self.worker:
             if QMessageBox.question(self, "正在执行", "用例正在执行,停止并退出?") == QMessageBox.Yes:
                 try:
                     self.worker.request_stop()
                     self.worker.wait(5000)
+                    if self.worker.isRunning():
+                        self.worker.wait()
                 except RuntimeError:
                     pass                       # 包装可能已被 GC(执行刚结束): 无需再停
                 self._detach_log_handler()     # 关窗后不再往界面发日志(防闪退)

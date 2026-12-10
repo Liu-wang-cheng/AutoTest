@@ -282,6 +282,57 @@ def _fault_cn(event):
         return event
 
 
+#: 固件写出的清扫进度(AP 上位机同款): cleanedArea/cleanTimeSec/drawingMapArea
+CLEAN_PROGRESS_PATHS = (
+    "/tmp/run/last_record/map_cleaning_progress.json",
+    "/userdata/run/last_record/map_cleaning_progress.json",
+)
+
+
+def parse_clean_progress(text, state):
+    """解析清扫进度 JSON; 有字段就更新 state, 返回是否有更新."""
+    import json
+    try:
+        data = json.loads(str(text or ""))
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    updated = False
+    area = data.get("cleanedArea")
+    if isinstance(area, (int, float)):
+        state["clean_m2"] = round(float(area), 2)
+        updated = True
+    secs = data.get("cleanTimeSec")
+    if isinstance(secs, (int, float)):
+        state["device_seconds"] = int(secs)
+        updated = True
+    draw = (data.get("drawingMapArea") or data.get("slamArea")
+            or data.get("mapArea"))
+    if isinstance(draw, (int, float)):
+        state["slam_m2"] = round(float(draw), 2)
+        updated = True
+    return updated
+
+
+def read_clean_progress(st, state, timeout_ms=1500):
+    """用 SDK 文件读取轮询清扫进度(2 秒一次); 文件不存在返回 False."""
+    reader = getattr(st, "read_file_bytes", None)
+    if not callable(reader):
+        return False
+    for path in CLEAN_PROGRESS_PATHS:
+        try:
+            raw = reader(path, timeout_ms=int(timeout_ms))
+        except Exception:
+            continue
+        if not raw:
+            continue
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        if parse_clean_progress(text, state):
+            return True
+    return False
+
+
 def parse_clean_area_line(line, state):
     """从机器人日志解析清扫面积, 更新 state 并返回是否有新数据。
 
@@ -303,10 +354,37 @@ def parse_clean_area_line(line, state):
     if m:
         try:
             unclean = int(m.group(1)) / 100.0
-            total = int(m.group(2))
+            total = float(int(m.group(2)))
+            percent = int(m.group(3))
+            # ★ 部分固件的 total_area 不是平方米(实测 10.21: unclean=20.3,
+            #   total_area=[3], percent=87 → total-unclean 为负, 面积恒 0)。
+            #   优先用百分比反算总面积; 百分比无效时才信 total_area。
+            if total <= 0 or total <= unclean:
+                # total_area 不可信(实测 10.21: total=[3], unclean=20.3) →
+                # 用百分比反算; 百分比也没有才退回 unclean(面积为 0)
+                total = (round(unclean * 100.0 / percent, 2)
+                         if percent > 0 else unclean)
             state.update(unclean_m2=round(unclean, 2), total_m2=total,
-                         percent=int(m.group(3)),
+                         percent=percent,
                          clean_m2=round(max(0.0, total - unclean), 2))
+            updated = True
+        except ValueError:
+            pass
+    # 设备自己统计的「本次清扫时间」(秒), 比墙钟更准(暂停不计时)
+    m = re.search(r"clean time:\s*(\d+)", line)
+    if m:
+        try:
+            state["device_seconds"] = int(m.group(1))
+            updated = True
+        except ValueError:
+            pass
+    # 清扫栅格数 × 分辨率² = 已扫面积(设备 cleanlog 的 SWEEP_AREA 同口径);
+    # 分辨率默认 0.05m(各机型 cleanlog RESOLUTION 实测均为 0.05)
+    m = re.search(r"cur_clean_cnt:\s*(\d+)", line)
+    if m:
+        try:
+            res = float(state.get("resolution") or 0.05)
+            state["clean_m2"] = round(int(m.group(1)) * res * res, 2)
             updated = True
         except ValueError:
             pass
@@ -606,6 +684,7 @@ def run_loop_clean(ip, combos, clean_battery=30, recharge_battery=20,
     except Exception:
         pass
     remote_fault_ts = 0.0
+    last_progress_ts = 0.0
 
     try:
         while True:
@@ -660,6 +739,13 @@ def run_loop_clean(ip, combos, clean_battery=30, recharge_battery=20,
                                  current["no"] if current else None)
                 last_status = status
             capture_faults(current["no"] if current else None)
+            # 清扫中每 2 秒读一次固件进度文件(面积/时间以设备为准)
+            if cleaning and now - last_progress_ts >= 2.0:
+                last_progress_ts = now
+                try:
+                    read_clean_progress(st, area_state)
+                except Exception:
+                    pass
 
             if now - last_status_log >= 60:
                 last_status_log = now
@@ -669,7 +755,10 @@ def run_loop_clean(ip, combos, clean_battery=30, recharge_battery=20,
                         _pct_text(battery), _status_label(status) or "未知",
                         _fmt_duration((now - current["start_ts"])
                                       if current else 0),
-                        _fmt_duration(result.get("clean_seconds", 0)),
+                        _fmt_duration(
+                            result.get("clean_seconds", 0)
+                            + (current.get("clean_seconds", 0)
+                               if current else 0)),
                         ("%.2f m²" % area_state["clean_m2"])
                         if area_state.get("clean_m2") is not None else "—",
                         len(result["errors"])))
@@ -684,8 +773,12 @@ def run_loop_clean(ip, combos, clean_battery=30, recharge_battery=20,
                     "round_seconds": (now - current["start_ts"])
                     if current else 0,
                     "errors": len(result["errors"]),
-                    "total_seconds": result.get("clean_seconds", 0),
+                    "total_seconds": (result.get("clean_seconds", 0)
+                                      + (current.get("clean_seconds", 0)
+                                         if current else 0)),
                     "clean_area_m2": area_state.get("clean_m2"),
+                    "clean_time_s": area_state.get("device_seconds"),
+                    "slam_area_m2": area_state.get("slam_m2"),
                 })
 
             # ── 清扫中 ──

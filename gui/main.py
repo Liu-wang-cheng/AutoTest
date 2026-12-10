@@ -141,6 +141,15 @@ def _install_crashlog():
             pass
 
 
+def _login_skipped():
+    """自动化/冒烟/打包自检不需要人工登录(用户 2026-12-10 内部工具)."""
+    if os.environ.get("AUTOTEST_SKIP_LOGIN") == "1":
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return "--no-login" in sys.argv
+
+
 def main():
     _detach_console()
 
@@ -174,7 +183,7 @@ def main():
     _force_light_theme(app)
     # 全局字体兜底: 主窗口 QSS 覆盖不到**顶层弹层**(IP 下拉、补全弹窗等),
     # 显式设置应用字体, 保证所有界面都是微软雅黑(用户 2026-11-27)。
-    from PySide6.QtGui import QFont
+    from PySide6.QtGui import QFont, QIcon
     _f = QFont("Microsoft YaHei UI")
     _f.setPixelSize(12)
     app.setFont(_f)
@@ -182,17 +191,24 @@ def main():
     # ★ 不要在 main() 里再 `import os` —— 函数内 import 会把 os 变成**整个函数**
     #   的局部变量, 上面 cleanup_update_leftovers(os.path...) 那行就会
     #   UnboundLocalError(打包后启动即崩, 产物验证抓到过)。模块级已导入。
-    from PySide6.QtGui import QIcon
     assets = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
     icon_path = os.path.join(assets, "app_icon.ico")
     if not os.path.isfile(icon_path):
         icon_path = os.path.join(assets, "app_icon.png")
     if os.path.isfile(icon_path):
         app.setWindowIcon(QIcon(icon_path))
+    # 账号登录(用户 2026-12-10, AP 同款接口; 只验证身份, 不限制功能权限)
+    if not _login_skipped():
+        from PySide6.QtWidgets import QDialog
+        from gui.login_dialog import LoginDialog
+        dialog = LoginDialog()
+        if dialog.exec() != QDialog.Accepted:
+            return 0
     # ★ 允许多开(用户 2026-12-01): 每台设备开一个实例, 各连各的机器人。
     #   同一台机器人被多个实例同时连接会争用 SDK 连接(连接慢/推流中断/发送失败),
     #   由 gui/device_lock.py 的**按 IP 连接锁**拦住; 重复 IP 会自动换空闲设备。
     win = MainWindow()
+    win.enable_update_check()      # 登录通过后才允许 OTA 检查
     win.show()
     win.raise_()
     win.activateWindow()

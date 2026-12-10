@@ -16,6 +16,18 @@ def test_brief_notes_strips_headings_and_limits_lines():
     assert "B" not in out
 
 
+def test_brief_notes_skips_dingtalk_skip_lines():
+    notes = chr(10).join([
+        "- A",
+        "- 登录界面改版 <!-- dingtalk-skip -->",
+        "- B（不发钉钉）",
+        "- C",
+    ])
+    out = nr.brief_notes(notes, max_lines=10)
+    assert "A" in out and "B" not in out and "C" in out
+    assert "登录界面" not in out
+
+
 def test_brief_notes_truncates_long_text():
     out = nr.brief_notes("- " + "x" * 1000, max_lines=1, max_chars=20)
     assert len(out) <= 21 and out.endswith("…")

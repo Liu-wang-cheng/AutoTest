@@ -199,10 +199,12 @@ def test_real_fault_page_shows_four_battery_scenarios():
     assert page.scenario_combo.count() == 3
     assert [page.scenario_combo.itemData(i) for i in range(3)] == [
         "", "charge", "discharge"]
-    # 未选场景时目标温度区域隐藏
+    # 未选场景时目标温度与电池状态信息都隐藏
     assert not page.temp_host.isVisible()
+    assert page.state_label.isHidden()
     page.scenario_combo.setCurrentIndex(1)
     assert page.temp_host.isVisibleTo(page)
+    assert not page.state_label.isHidden()
     assert page.target_spin.value() == 80
     page.scenario_combo.setCurrentIndex(2)
     assert page.target_spin.value() == 80

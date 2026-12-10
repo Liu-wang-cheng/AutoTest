@@ -202,6 +202,8 @@ class RealFaultPage(QWidget):
         self.state_label = QLabel("未连接设备")
         self.state_label.setStyleSheet("color:#475569;font-size:12px;")
         self.state_label.setWordWrap(True)
+        # 默认未选场景: 温度/状态先隐藏(选中充放电保护后再显示, 用户 2026-12-10)
+        self.state_label.setVisible(bool(self._group()))
         root.addWidget(self.state_label)
         self.step_label = QLabel("")
         self.step_label.setStyleSheet("color:#b45309;font-size:12px;")
@@ -351,9 +353,15 @@ class RealFaultPage(QWidget):
     def _on_scenario_changed(self, *_):
         group = self._group()
         self.temp_host.setVisible(bool(group))
+        # 电池温度/状态只在选中充放电保护场景时显示(用户 2026-12-10)
+        state_label = getattr(self, "state_label", None)
+        if state_label is not None:
+            state_label.setVisible(bool(group))
         if not group:
             return
         self.target_spin.setValue(80)
+        if state_label is not None:
+            self._refresh_state()
 
     def start(self):
         if self.worker is not None:

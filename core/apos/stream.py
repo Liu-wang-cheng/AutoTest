@@ -396,7 +396,7 @@ class UploadStream:
                     out = bp.Init()
                 client.AposSdkRead(self._handle, req, out, int(timeout_ms))
                 with self._api_lock:
-                    raw = bp.ToString(out)
+                    raw = self._bp_copy(bp, out)
                 return raw.decode("utf-8", "replace") if raw else ""
             except Exception as e:
                 log.debug(f"[上传流] 读文件失败 {path}: {e}")
@@ -436,7 +436,7 @@ class UploadStream:
                         resp = bp.Init()
                     client.AposSdkRead(self._handle, req, resp, int(timeout_ms))
                     with self._api_lock:
-                        raw = bp.ToString(resp)
+                        raw = self._bp_copy(bp, resp)
                 except Exception as e:
                     log.debug(f"[上传流] 分块读文件失败 {path}@{offset}: {e}")
                     break
@@ -485,7 +485,7 @@ class UploadStream:
                     resp = bp.Init()
                 client.AposSdkRead(self._handle, req, resp, int(timeout_ms))
                 with self._api_lock:
-                    raw = bp.ToString(resp)
+                    raw = self._bp_copy(bp, resp)
             except Exception as e:
                 log.debug(f"[上传流] 读文件大小失败 {path}: {e}")
                 return -1
@@ -628,7 +628,7 @@ class UploadStream:
                     self._handle, str(func_id).encode("utf-8"), req, out,
                     int(timeout_ms)))
                 with self._api_lock:
-                    raw = bp.ToString(out)
+                    raw = self._bp_copy(bp, out)
                 data = {}
                 if raw:
                     text = raw.decode("utf-8", "replace")
@@ -886,7 +886,7 @@ class UploadStream:
                 out = bp.Init()
             client.AposSdkRead(self._handle, req, out, int(timeout_ms))
             with self._api_lock:
-                return bp.ToString(out)
+                return self._bp_copy(bp, out)
         except Exception as e:
             log.debug(f"[上传流] 读取失败: {e}")
             return None
@@ -961,6 +961,22 @@ class UploadStream:
                      _Serialized(bp, _BP_LOCK))
         return self._api
 
+    @staticmethod
+    def _bp_copy(bp, node):
+        """持 _BP_LOCK 把 binpack ToString 的缓冲复制成 bytes."""
+        with _BP_LOCK:
+            raw = bp.ToString(node)
+            return bytes(raw) if raw else b""
+
+    def _bp_json_bytes(self, data):
+        """在 _BP_LOCK 内把回调的 binpack 复制出来.
+
+        ★ ToString 返回的是 .NET 内部缓冲指针, 只在下一次 Binpack 调用前有效;
+          在锁外 decode 会和其他线程的 binpack 调用竞争 → 读已释放内存,
+          表现为 0xc0000374 堆损坏(用户 2026-12-10 发版实测)。
+        """
+        return self._bp_copy(self._api[1], data)
+
     def _on_event(self, handle, topic, _length, data):
         """SDK 线程回调：只做解析和合并，不做任何 UI/阻塞操作。"""
         # ★ 句柄校验(用户 2026-12-01): 推流会话重建后, 旧会话迟到的回调不能
@@ -976,7 +992,7 @@ class UploadStream:
                 with self._api_lock:
                     if not self._accept_events:
                         return
-                    raw = self._api[1].ToString(data)
+                    raw = self._bp_json_bytes(data)
                     if not raw:
                         return
                     text = raw.decode("utf-8", "replace")
@@ -994,7 +1010,7 @@ class UploadStream:
             with self._api_lock:
                 if not self._accept_events:
                     return
-                raw = self._api[1].ToString(data)
+                raw = self._bp_json_bytes(data)
                 if not raw:
                     return
                 text = raw.decode("utf-8", "replace")

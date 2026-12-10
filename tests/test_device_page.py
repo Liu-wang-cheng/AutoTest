@@ -108,7 +108,7 @@ def test_work_status_and_carrier_mode_are_chinese():
     for raw, zh in (
             ("work_status_back_charge", "回充中"),
             ("work_status_base_station", "对桩中"),
-            ("work_status_area_clean", "划区清扫中"),
+            ("work_status_area_clean", "清扫中"),   # 选区/划区共用, 具体类型看 clean_start
             ("work_status_curpoint_clean", "定点清扫中"),
             ("work_status_error", "故障"),
             ("work_status_idle", "空闲")):
@@ -361,6 +361,7 @@ def test_fault_simulation_panel_reads_voice_and_led_from_device_log(page, tmp_pa
     page._service = FakeService()
     page._connected = True
     page._connected_ip = "10.63"
+    page._ensure_prd_loaded()          # 延迟加载先跑完, 避免覆盖触发状态
     page._simulate_fault("fan_stuck")
     _pump_send(page)
     assert "已触发" in page.fault_status.text()
@@ -4204,3 +4205,27 @@ def test_left_vertical_nav_layout(qapp):
     assert "connBar" in nav.conn_bar.styleSheet()
     nav.rail.close()
     nav.conn_bar.close()
+
+
+def test_work_status_uses_learned_clean_type(page):
+    """work_status_area_clean 选区/划区共用, 参数表用日志学到的类型显示."""
+    page.device_log_tab._last_clean_category = "选区清扫"
+    snap = {"ok": {"/CleanTask/CleanAppStatus":
+                   {"CleanAppStatus": "work_status_area_clean"}},
+            "failed": {}, "ts": time.time()}
+    page._apply_snapshot(snap)
+    row = _row_for(page, "/CleanTask/CleanAppStatus")
+    assert page.table.item(row, 1).text() == "选区清扫中"
+
+
+def test_device_page_has_device_log_tab(page):
+    """设备参数页新增「设备日志」子页(用户 2026-12-10)."""
+    from core.apos import catalog
+    idx = page.tabs.indexOf(page.device_log_tab)
+    assert idx > 0
+    assert page.tabs.tabText(idx) == "设备日志"
+    # 清扫进度参数在「实时参数」表里(用户 2026-12-10)
+    names = [catalog.item_label(item) for _g, item, _r in page._rows]
+    for name in ("清扫面积", "清扫时间", "SLAM地图面积"):
+        assert name in names
+    assert "/CleanTask/CleanTaskInfo" in catalog.all_param_paths()

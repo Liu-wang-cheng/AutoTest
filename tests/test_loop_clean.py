@@ -212,3 +212,66 @@ def test_parse_clean_area_line():
     assert state["unclean_m2"] == 11.15
     assert state["clean_m2"] == 71.85
     assert state["percent"] == 11
+
+
+def test_parse_clean_area_line_total_area_unreliable():
+    """10.21 实测 total_area=[3] 但 unclean=20.3m²: 用百分比反算总面积."""
+    from core.loop_clean import parse_clean_area_line
+    state = {}
+    assert parse_clean_area_line(
+        "clean_node.cpp:1532 unclean_area=[2032] total_area=[3] "
+        "unclean_area_percent_=[87]", state)
+    assert state["unclean_m2"] == 20.32
+    assert state["total_m2"] == 23.36
+    assert state["clean_m2"] == 3.04
+
+
+def test_parse_device_clean_time_and_cell_area():
+    from core.loop_clean import parse_clean_area_line
+    state = {}
+    assert parse_clean_area_line(
+        "clean_node.cpp:2073 clean time: 1177, clean_location_time_: 14", state)
+    assert state["device_seconds"] == 1177
+    assert parse_clean_area_line(
+        "navimap_manager.cpp:8989 his_clean_cnt_:4115, cur_clean_cnt:2090, "
+        "unclean_area:0.32", state)
+    assert state["clean_m2"] == 5.23      # 2090 * 0.05² = 5.225
+
+
+def test_parse_clean_progress_json():
+    from core.loop_clean import parse_clean_progress
+    state = {}
+    assert parse_clean_progress(
+        '{"cleanedArea": 12.34, "cleanTimeSec": 456, '
+        '"drawingMapArea": 20.5}', state)
+    assert state == {"clean_m2": 12.34, "device_seconds": 456,
+                     "slam_m2": 20.5}
+
+
+def test_read_clean_progress_uses_sdk_file_read():
+    from core.loop_clean import read_clean_progress
+
+    class Stream:
+        def read_file_bytes(self, path, timeout_ms=0):
+            assert path.startswith("/tmp/run/last_record/")
+            return b'{"cleanedArea": 3.5, "cleanTimeSec": 60}'
+
+    state = {}
+    assert read_clean_progress(Stream(), state)
+    assert state["clean_m2"] == 3.5 and state["device_seconds"] == 60
+
+    class NoReader:
+        pass
+
+    assert read_clean_progress(NoReader(), {}) is False
+
+
+def test_status_text_includes_clean_type():
+    from gui.loop_clean_page import _status_text_with_type
+    assert _status_text_with_type(
+        "work_status_area_clean", ("sweepOnly", 1, 0, "rooms", "1 2")) \
+        == "清扫中（选区清扫）"
+    assert _status_text_with_type(
+        "work_status_total_clean", ("sweepOnly", 1, 0, "total", "")) \
+        == "清扫中（全局清扫）"
+    assert _status_text_with_type("work_status_charging", None) == "充电中"

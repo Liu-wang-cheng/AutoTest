@@ -1158,6 +1158,14 @@ class RechargePage(QWidget):
     def is_running(self):
         return self.worker is not None and self.worker.isRunning()
 
+    def shutdown(self):
+        """关窗前停止并等待回充 worker, 避免析构运行中的 QThread."""
+        if self.worker is not None:
+            self.worker.stop()
+            self.worker.wait(10000)
+            if self.worker is not None and self.worker.isRunning():
+                self.worker.wait()
+
     def _on_state(self, s):
         kind = s.get("kind")
         if kind == "ir":

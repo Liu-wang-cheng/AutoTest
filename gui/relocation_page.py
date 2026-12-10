@@ -526,6 +526,12 @@ class RelocationPage(QWidget):
 
     def shutdown(self):
         self.stop()
+        for attr in ("worker", "plan_worker"):
+            t = getattr(self, attr, None)
+            if t is not None and t.isRunning():
+                t.wait(10000)
+                if t.isRunning():
+                    t.wait()
 
     def _append_log(self, msg):
         self.log_view.appendPlainText(

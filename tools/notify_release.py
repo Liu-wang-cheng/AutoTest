@@ -64,6 +64,9 @@ def brief_notes(notes, max_lines=6, max_chars=600):
         line = raw.strip()
         if not line:
             continue
+        # 标记了 dingtalk-skip 的条目只写进 GitHub 发布说明, 不进钉钉摘要
+        if "dingtalk-skip" in line or "不发钉钉" in line:
+            continue
         m = _HEADING_RE.match(line)
         if m:
             line = "**%s**" % line[m.end():].strip()

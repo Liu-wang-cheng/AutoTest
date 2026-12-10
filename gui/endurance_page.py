@@ -886,4 +886,6 @@ class EndurancePage(MapCacheMixin, QWidget):
         if self.is_running():
             self.worker.stop()
             self.worker.wait(10000)
+            if self.worker is not None and self.worker.isRunning():
+                self.worker.wait()   # 运行中的 QThread 被析构会 qFatal
         self.runningChanged.emit(False)

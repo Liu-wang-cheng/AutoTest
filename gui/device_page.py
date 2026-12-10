@@ -17,6 +17,8 @@ from PySide6.QtGui import (QAbstractTextDocumentLayout, QColor,
                            QDesktopServices, QKeySequence, QPalette, QPen,
                            QShortcut, QTextCursor, QTextDocument,
                            QTextOption)
+from functools import lru_cache
+
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox,
                                 QCompleter, QDialog,
                                 QDialogButtonBox, QFileDialog, QFormLayout,
@@ -39,6 +41,7 @@ from core.apos.test_runtime import pick_shared_io
 from core.logger import get_logger
 from gui.ai_review import AiReviewWorker
 from gui.curve_view import CurveView
+from gui.device_log_tab import DeviceLogTab
 from gui.sdk_setup import ensure_sdk
 from gui.widgets import (EnableButton, FlowLayout, NoWheelComboBox,
                          WrappedCombo)
@@ -81,6 +84,40 @@ def _space_duplicate_events(items):
                 out = probe
                 break
     return out
+
+
+class _SlamAreaWorker(QThread):
+    """后台读当前地图, 按 AP 同款算法算 SLAM 面积(255 自由格 × res²)."""
+    done = Signal(str)
+
+    def __init__(self, stream, parent=None):
+        super().__init__(parent)
+        self._stream = stream
+
+    def run(self):
+        try:
+            from core.apos.map_data import read_active_map
+            md, _mapid, _bk, _can = read_active_map(
+                self._stream, need_pack_info=False)
+            meta = md or {}
+            # ★ 与 AP 对齐: SLAM 面积统计的是**房间分割图**里的房间格
+            #   (segmentmap: 255=墙/背景, 0=未知, 1..15=房间); 主栅格是占用
+            #   编码, 直接数会少一半(10.21: 48 vs 128.6)。
+            seg = meta.get("segment") or b""
+            seg_meta = meta.get("segment_meta") or {}
+            if seg:
+                grid = seg
+                res = float(seg_meta.get("resolution")
+                            or meta.get("resolution") or 0)
+                free = sum(1 for b in grid if b not in (0, 255))
+            else:
+                grid = meta.get("grid") or b""
+                res = float(meta.get("resolution") or 0)
+                free = sum(1 for b in grid if b not in (0, 127))
+            area = free * res * res
+            self.done.emit("%.2f" % area if area > 0 else "")
+        except Exception:
+            self.done.emit("")
 
 
 class _PrdPrepWorker(QThread):
@@ -585,6 +622,28 @@ class DisconnectThread(QThread):
         self.done.emit()
 
 
+_SCORE_SYNONYMS = (("房间", "区域"), ("划区", "区域"), ("选区", "区域"),
+                   ("清洁", "清扫"), ("拖布", "拖地"))
+_SCORE_GENERIC = ("事件", "报错", "请", "检查", "触发", "设置", "生效",
+                  "状态", "工作", "任务", "开始", "结束")
+
+
+@lru_cache(maxsize=8192)
+def _score_prep(value):
+    text = prd_memory.norm(value)
+    for a, b in _SCORE_SYNONYMS:
+        text = text.replace(a, b)
+    for word in _SCORE_GENERIC:
+        text = text.replace(word, "")
+    return text
+
+
+@lru_cache(maxsize=8192)
+def _score_grams(value):
+    text = _score_prep(value)
+    return frozenset(text[i:i + 2] for i in range(max(0, len(text) - 1)))
+
+
 class _WrapItemEditor(QTextEdit):
     """事件单元格编辑框: 多行显示, 回车提交而不是换行。"""
 
@@ -994,6 +1053,7 @@ class DevicePage(QWidget):
         self.info_line = self.sdk_line      # 兼容旧引用
         self._update_info_label()
 
+
         self.tabs = QTabWidget()
         self.tabs.currentChanged.connect(self._tab_changed)
         self.params_tab = QWidget()
@@ -1002,6 +1062,9 @@ class DevicePage(QWidget):
         self.curve_view = CurveView(settings=self.settings)
         self.curve_view.pathsChanged.connect(self._curve_paths_changed)
         self.tabs.addTab(self.curve_view, "曲线")
+        # 设备日志(用户 2026-12-10): 运行状态变化 + 触发事件, 复用现有推流/调试流
+        self.device_log_tab = DeviceLogTab(device=self)
+        self.tabs.addTab(self.device_log_tab, "设备日志")
         # 故障模拟独立成顶部页面(用户 2026-11-12), 这里只构建内容
         self.fault_page = QScrollArea()
         self.fault_page.setWidgetResizable(True)
@@ -1297,6 +1360,8 @@ class DevicePage(QWidget):
         self._voice_check_worker = None
         self._voice_check_result = None
         self._robot_cfg_worker = None
+        self._slam_worker = None
+        self._slam_area_text = ""
         self._robot_cfg_ip = ""
         self._robot_cfg_cached = False
         self._prd_catalog = None
@@ -1437,7 +1502,10 @@ class DevicePage(QWidget):
                     "已加载机器人事件库缓存（%d 个事件）" % len(cached))
                 self.fault_verdict.setStyleSheet(
                     "color:#64748b;font-size:12px;")
-        self._load_prd_rows()
+        # ★ PRD/HS4 加载是启动最重的一步(Excel + 模糊匹配): 先让主窗口显示,
+        #   再延迟加载, 登录后进入工具更快(用户 2026-12-10)
+        self._prd_loaded = False
+        QTimer.singleShot(50, self._ensure_prd_loaded)
         self._refresh_fault_picks()
         self.connectionChanged.connect(self._on_connection_changed)
         self.connectingChanged.connect(self._on_connecting_changed)
@@ -3473,39 +3541,25 @@ class DevicePage(QWidget):
         return rank
 
     @staticmethod
+    @lru_cache(maxsize=32768)
     def _name_score(text, name):
-        """PRD 条件与 AP 中文事件名的语义相似度。
-
-        不同项目/机型语音序号会变, 不能靠语音号匹配; 这里按中文关键词
-        (去掉通用词后的二字片段重合度)排序, 对各项目的事件名都适用。
-        """
-        import difflib
-        synonyms = (("房间", "区域"), ("划区", "区域"), ("选区", "区域"),
-                    ("清洁", "清扫"), ("拖布", "拖地"))
-        generic = ("事件", "报错", "请", "检查", "触发", "设置", "生效",
-                   "状态", "工作", "任务", "开始", "结束")
-
-        def prep(value):
-            s = prd_memory.norm(value)
-            for a, b in synonyms:
-                s = s.replace(a, b)
-            for word in generic:
-                s = s.replace(word, "")
-            return s
-
-        a = prep(text)
-        b = prep(name)
+        """PRD 条件与 AP 中文事件名的语义相似度(缓存 + 快速剪枝)."""
+        a = _score_prep(text)
+        b = _score_prep(name)
         if not a or not b:
             return 0.0
         if a in b or b in a:
             return 1.0
-
-        def grams(s):
-            return {s[i:i + 2] for i in range(max(0, len(s) - 1))}
-
-        ga, gb = grams(a), grams(b)
-        overlap = (len(ga & gb) / min(len(ga), len(gb))
-                   if ga and gb else 0.0)
+        ga, gb = _score_grams(text), _score_grams(name)
+        if not ga or not gb:
+            return 0.0
+        shared = ga & gb
+        if not shared:          # 没有任何共同二字片段: 不再跑 difflib
+            return 0.0
+        overlap = len(shared) / min(len(ga), len(gb))
+        if overlap >= 0.5:      # 已有足够相似度, 不必再算编辑距离
+            return overlap
+        import difflib
         ratio = difflib.SequenceMatcher(None, a, b).ratio()
         return max(overlap, ratio)
 
@@ -3863,6 +3917,12 @@ class DevicePage(QWidget):
                     ("actual", "verified", "user")):
                 r["fault_code"] = ""
                 r["fault_push"] = ""
+
+    def _ensure_prd_loaded(self):
+        if getattr(self, "_prd_loaded", True):
+            return
+        self._prd_loaded = True
+        self._load_prd_rows()
 
     def _load_prd_rows(self):
         path = str(self.settings.value("apos/prd_path", "") or "")
@@ -6197,9 +6257,11 @@ class DevicePage(QWidget):
             self._save_devices(list(merged.values()))
             self._add_device_item(dev, select=True)
         self._device_info = info
+        self._slam_area_text = ""
         self._device_info["model"] = model
         self._update_info_label()
         self._set_paths_for_tab()
+        QTimer.singleShot(1000, self._refresh_slam_area)
         conn_label = "-".join(x for x in (model, sn) if x)
         self.connectionChanged.emit(True, conn_label or ip)
         self.connect_finished.emit(True, ip, "")
@@ -6260,6 +6322,27 @@ class DevicePage(QWidget):
                     info["base_station_version"]
                     or str(fresh.get("base_station_version") or "").strip())
         return info
+
+    def _refresh_slam_area(self):
+        """后台读一次当前地图算 SLAM 面积(地图变化后重连/切页再算)."""
+        if not self._connected or self._slam_worker is not None:
+            return
+        stream = self.shared_stream()
+        if stream is None:
+            return
+        worker = _SlamAreaWorker(stream, self)
+        self._slam_worker = worker
+        worker.done.connect(self._on_slam_area)
+        worker.finished.connect(self._on_slam_worker_done)
+        worker.start()
+
+    def _on_slam_area(self, text):
+        self._slam_area_text = str(text or "")
+        if self._rows and self._last_snapshot:
+            self._apply_snapshot(self._last_snapshot)
+
+    def _on_slam_worker_done(self):
+        self._slam_worker = None
 
     def _update_info_label(self):
         info = self._device_info or {}
@@ -6586,8 +6669,22 @@ class DevicePage(QWidget):
         stamp = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else ""
         failed = snap.get("failed") or {}
         changed = False
+        self.table.setUpdatesEnabled(False)
         for group, item, row in self._rows:
-            text = catalog.display_value(item, snap)
+            if item["path"] == "/CleanProgress/SlamArea":
+                text = self._slam_area_text
+            else:
+                text = catalog.display_value(item, snap)
+            # 选区/划区都可能上报 work_status_area_clean: 用设备日志学到的
+            # 具体清扫类型覆盖, 避免工作状态显示错(用户 2026-12-10)
+            if (item["path"] == "/CleanTask/CleanAppStatus"
+                    and text in ("清扫中", "分区清扫中", "划区清扫中")):
+                try:
+                    learned = self.device_log_tab.current_clean_category()
+                except Exception:
+                    learned = ""
+                if learned:
+                    text = learned + "中"
             cell = self.table.item(row, 1)
             if cell is None:
                 cell = QTableWidgetItem()
@@ -6613,10 +6710,14 @@ class DevicePage(QWidget):
                                    if isinstance(raw, (dict, list)) else str(raw))
                         except Exception:
                             tip = str(raw)
-                cell.setToolTip(tip)
-            if cell.text() != new_text:
+            old_text = cell.text()
+            if old_text != new_text:
                 cell.setText(new_text)
-                changed = True
+                cell.setToolTip(tip)
+                # 只有文本长度变化才可能改变行高; 数值每秒变化但长度不变,
+                # 不能因此反复 resizeRowsToContents(整表重排会卡滚动)
+                if len(old_text) != len(new_text):
+                    changed = True
             hidden = self.only_changed.isChecked() and not text
             if self.table.isRowHidden(row) != hidden:
                 self.table.setRowHidden(row, hidden)
@@ -6626,6 +6727,7 @@ class DevicePage(QWidget):
                 stamp_cell = QTableWidgetItem()
                 self.table.setItem(row, 3, stamp_cell)
             stamp_cell.setText(stamp)
+        self.table.setUpdatesEnabled(True)
         # 行高只跟参数名/值(第 0/1 列)有关, 时间列变化不需要重算
         if changed:
             self.table.resizeRowsToContents()
@@ -6711,6 +6813,10 @@ class DevicePage(QWidget):
 
     def shutdown(self):
         self._timer.stop()
+        try:
+            self.device_log_tab.shutdown()
+        except Exception:
+            pass
         # 先取消连接线程（正在补读基站版本时最多还要几秒），再等它退出。
         # ★ 不能只等 3 秒就跳过: 线程 parent 是本页, 窗口析构时销毁运行中的
         #   QThread 会直接 qFatal。
@@ -6721,7 +6827,8 @@ class DevicePage(QWidget):
             except Exception:
                 pass
         for attr in ("_connect_thread", "_disconnect_thread", "_send_worker",
-                     "_robot_cfg_worker", "_prd_translate_worker"):
+                     "_robot_cfg_worker", "_prd_translate_worker", "_slam_worker",
+                     "_voice_check_worker", "_ai_prd_worker", "_prd_prep_worker"):
             t = getattr(self, attr, None)
             if t is not None and t.isRunning():
                 t.wait(6000)          # 关窗: 等后台连接/断开/发送收尾
