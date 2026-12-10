@@ -7,10 +7,11 @@ def setup_update_check(win):
     """初始化 OTA 定时器(登录成功后主窗口才创建, 所以这里可以直接启用)."""
     from PySide6.QtCore import QTimer
     from core import updater
-    from core.driver import load_config
+    # 通过主窗口模块取 load_config: 测试会 monkeypatch gui.main_window.load_config
+    from gui import main_window as _mw
 
     try:
-        conf = updater.load_update_config(load_config())
+        conf = updater.load_update_config(_mw.load_config())
         hours = float(conf.get("check_interval_hours")
                       or updater.CHECK_INTERVAL_HOURS)
     except Exception:
