@@ -1,8 +1,8 @@
 {
-  "version": "2.0.58",
-  "sha256": "e90313c3bb3e394598143283179809d2c4dc5a199b3b1d1b76594913645ac323",
-  "download_url": "https://github.com/Liu-wang-cheng/AutoTest/releases/download/v2.0.58/AutoTest_v2.0.58.zip",
-  "release_date": "2026-12-10",
-  "release_notes": "### 本次更新\n\n- 修复 APOS 回调解析 binpack 缓冲的竞态，解决 0xc0000374 堆损坏闪退。\n- 修复关窗/切页时后台线程未退出可能触发的崩溃：设备页、模拟页、回充、重定位、循环清扫补齐等待。\n- 设备参数页新增「清扫进度」：订阅 `/CleanTask/CleanTaskInfo`，显示清扫面积、清扫时间、SLAM 地图面积。\n- 设备日志支持最近 24 小时历史、回充/定位失败与建图事件、说明自动换行和右键复制。\n\n### 账号登录（仅 GitHub 发布说明，不发钉钉） <!-- dingtalk-skip -->\n\n- 新增 AP 同款账号登录：`/debugger/login/`、记住密码（DPAPI）、离线 token 登录。<!-- dingtalk-skip -->\n- 登录界面改为无边框卡片、自绘勾选框、密码框内眼睛图标。<!-- dingtalk-skip -->\n\n### 设备参数 / 设备日志 <!-- dingtalk-skip -->\n\n- 清扫进度三项参数接入实时参数表；工作状态按 clean_start 区分全局/选区/划区/定点。\n- 设备日志新增 24 小时历史、建图/回充失败/定位失败事件，过滤内部进度事件。<!-- dingtalk-skip -->",
+  "version": "2.0.59",
+  "sha256": "b735f69a83b68cd7323e9fee0061e3f85117e8d8998d6b63adb90c9095384441",
+  "download_url": "https://github.com/Liu-wang-cheng/AutoTest/releases/download/v2.0.59/AutoTest_v2.0.59.zip",
+  "release_date": "2026-12-11",
+  "release_notes": "### 本次更新\n\n- 灯显语音：ZY2L 故障码改从 `Push alert` 解析（如 840），测试结果单行分色显示；批量间隔 3 秒、单条最多等 10 秒，未捕获或缺语音/灯显/故障码会自动补发一次。\n- 灯显语音页精简为「测试结果 + 运行日志」两个区域，顶部三行输入区收紧，事件解析列表获得更多空间。\n- 设备日志「说明」列自动换行，长内容不再截断；故障码相关日志标红显示。\n- OTA 更新期间隐藏主界面、只保留进度卡片；更新失败保留已下载的安装包，旧进程卡死会强制结束，更新完成后重启并重新登录。\n- 所有弹窗统一为无边框卡片风格，去掉按钮焦点虚线框。\n\n### 其他 <!-- dingtalk-skip -->\n\n- 更新包被临时锁定时启动清理不再误删状态和安装包；远程有新版本时先保留本地旧包。\n- 修复灯显语音页内部结果标签可能浮在页面左上角的问题。\n- 关闭工具时的短暂无响应优化；新建/裁剪模板等工具窗口补回右下角缩放手柄。",
   "min_version": "1.0"
 }
