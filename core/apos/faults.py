@@ -389,6 +389,13 @@ def parse_verification(lines, event):
     push_codes = []           # NP 日志 "Push alert: 840" —— ZY2L 的数字故障码
     first_match_ts = None
     led = {}
+    # ★ ZY2L 等固件: 事件本身没有灯显数据(`<LedWrite> event_id: error_x
+    #   data: {}`), 真正点灯的是随后的 work_status_error 状态灯显块
+    #   (2026-12-11 真机日志实测: error_fan_stuck → work_status_error
+    #    red_flick)。单独收集, 本事件自己的灯显为空时兜底使用。
+    status_led = {}
+    in_status_block = False
+    await_status_ts = None    # 本事件开始处理灯显的时间(之后 3 秒内的状态灯显归它)
     matched = []
     evidence = []
     in_led_block = False
@@ -406,10 +413,27 @@ def parse_verification(lines, event):
         m_push = re.search(r"push\s*alert\s*:\s*(\d+)", line, re.I)
         if m_push:
             push_codes.append((_ts, m_push.group(1), line))
+        # 本事件刚处理完灯显 → 随后 3 秒内的 work_status_* 灯显块就是它的灯效
+        # (ZY2L: 事件自身 data:{}，真正点灯的状态事件跟在后面)
+        m_status = re.search(r"event_id:\s*(work_status_\w+)", line)
+        if (await_status_ts is not None and m_status
+                and any(k in low for k in ("ledwrite", "led_show_base",
+                                           "lights_effect_set"))):
+            if _ts <= await_status_ts + 3.0:
+                _parse_led_line(line, status_led)
+                evidence.append(line)
+                # data:{} 没有续行; 有 data: { 才开块等 JSON 续行
+                in_status_block = "data: {}" not in line
+                in_led_block = False
+            await_status_ts = None
+            continue
         if ev_re.search(line):
             if first_match_ts is None:
                 first_match_ts = _ts
             matched.append(line)
+            if ("ledpreprocess" in low or "led_show_base" in low
+                    or "ledwrite" in low):
+                await_status_ts = _ts
             # 只保留能说明"事件名/语音/灯显/故障码"的日志行; 过滤 id/JSON 回声
             if ("application_frame" in low
                     or "led_show_base" in low or "rgb_led" in low
@@ -447,6 +471,18 @@ def parse_verification(lines, event):
                                   line, re.I)
                 if m:
                     code_alt = m.group(1)
+        elif in_status_block:
+            # 状态灯显块(data: { 之后的几行 JSON)没有事件名;
+            # 块内还夹着 LedPreProcess/LedWrite 前导行, 不能直接当结束
+            if re.search(r'"rgb_led__\w+"\s*:\s*"', line):
+                evidence.append(line)
+                _parse_led_line(line, status_led)
+            elif ("ledpreprocess" in low or "led_show_base" in low
+                  or "ledwrite" in low):
+                pass        # 状态块自身的说明行(LedPreProcess / LedWrite)
+            elif ('"rgb_led__' in line or line.strip().startswith("}")
+                  or "-->>" in line or "event_id:" in low):
+                in_status_block = False
         elif in_led_block:
             # 灯显 JSON 的续行没有事件名, 但它们就是该事件的灯显参数
             if re.search(r'"rgb_led__\w+"\s*:\s*"', line):
@@ -466,6 +502,9 @@ def parse_verification(lines, event):
                 break
         if push_code is not None:
             evidence.append(push_line)
+    # 事件自身没有灯显数据时, 用随后的状态灯显块兜底(ZY2L 实测行为)
+    if not led and status_led:
+        led = dict(status_led)
     return {"beep": beep or file_beep, "led": led,
             "code": code or push_code or code_alt,
             "matched": matched[-8:], "evidence": evidence[-12:]}

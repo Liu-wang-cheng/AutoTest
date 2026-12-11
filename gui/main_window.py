@@ -92,7 +92,8 @@ class MainWindow(CaseFileMixin, QMainWindow):
         h.setSpacing(6)
         h.addWidget(case_panel)
         h.addWidget(right, 1)
-        v.addWidget(mid, 3)
+        # ★ 用户 2026-12-11: 用例步骤区域要更大一些 —— 步骤区:底部结果区 = 4:2
+        v.addWidget(mid, 4)
         v.addWidget(self._make_bottom(), 2)
 
         self.setCentralWidget(install_pages(self, page))
@@ -317,8 +318,8 @@ class MainWindow(CaseFileMixin, QMainWindow):
         logging → 运行日志里看不到。统一走这里, 界面与日志都有。
         """
         (label or self.env_status).setText(msg)
-        if msg:
-            log.info(msg)
+        # 提示标签(textChanged sink)会自己写运行日志, 这里不再 log.info,
+        # 否则同一条提示会在运行日志里出现两遍(用户 2026-12-11)
 
     def _set_nav_message(self, text):
         """在顶部导航条正中间显示全局提示(更新下载进度), 各页面都可见。"""
@@ -468,9 +469,14 @@ class MainWindow(CaseFileMixin, QMainWindow):
           沿用旧行为), 右=环境/配置提示。控件构造见 gui.widgets.build_hint_row。
         """
         (self.hint_row, self.file_label, self.status_label,
-         self.env_status) = build_hint_row()
+         self.env_status) = build_hint_row(on_text=self._hint_log)
+        self.hint_row.setVisible(False)   # 提示改走运行日志(用户 2026-12-11)
         return self.hint_row
 
+    def _hint_log(self, text):
+        view = getattr(self, "log_view", None)
+        if view is not None and str(text or "").strip():
+            view.appendPlainText(str(text))
     # ── 名称输入(自适应 + 历史下拉 + ×清除) ──
 
     def _make_name_combo(self, tip, cfg_key, hist_key, record_on_save=True):
@@ -1859,9 +1865,6 @@ class MainWindow(CaseFileMixin, QMainWindow):
             b.clicked.connect(lambda _, k=key: self.add_step(k))
             lay.addWidget(b)
             self._quick_btns.append(b)
-        tip = QLabel("更多动作见右上「＋添加步骤」;点卡片展开编辑参数")
-        tip.setStyleSheet("color:#b6c0cd;")
-        lay.addWidget(tip)
         self.step_count_label = QLabel("")
         self.step_count_label.setStyleSheet("color:#2563eb; font-weight:bold;")
         lay.addWidget(self.step_count_label)
@@ -2908,10 +2911,9 @@ class MainWindow(CaseFileMixin, QMainWindow):
                 return
             hide_for_close(self)
             try:
-                self.worker.request_stop()
-                self.worker.wait(5000)
-                if self.worker.isRunning():
-                    self.worker.wait()
+                from gui.qthread_safe import stop_worker_for_close
+                # 3 秒收尾不成就脱管: 执行线程可能卡在 adb/截图/网络
+                stop_worker_for_close(self.worker)
             except RuntimeError:
                 pass                       # 包装可能已被 GC(执行刚结束): 无需再停
         else:
@@ -2935,7 +2937,6 @@ class MainWindow(CaseFileMixin, QMainWindow):
         self._detach_log_handler()         # 关窗后不再往界面发日志(防闪退)
         event.accept()
 
-
 # ── 从拆分出去的模块 re-export(结构整理 2026-10-15) ──
 # 这些类/常量原先就在本模块, 现在按职责搬到了 gui/style|widgets|dialogs|step_card|threads。
 # 这里显式 re-export, 好让界面/测试/工具里的 `main_window.X` 用法保持不变。
@@ -2949,7 +2950,8 @@ from gui.widgets import (
     ClickableLabel, ClickableFrame, FlowLayout, make_action_menu, NoWheelComboBox, WrappedCombo, WrappedLineEdit,
     _HistComboDelegate, _FitCombo, _FitListView, _HistCombo, CaseListWidget,
     CaseItemDelegate, mouse_xy, StaticCheckBox, CompactSpin, build_hint_row,
-    make_hint_label, EnableButton, apply_case_icon, hide_for_close)
+    make_hint_label, EnableButton, apply_case_icon, hide_for_close,
+    RobotIpCombo, _LogHintLabel)
 from gui.dialogs import (
     ImageViewDialog, StatusWordsDialog, PreconditionEditDialog,
     PreconditionsDialog, NewCaseDialog, TemplateCropDialog, _CropView, _to_qimage,
@@ -2994,5 +2996,5 @@ __all__ = [
     "_StepsHost", "_StepsEditor", "StaticCheckBox", "CompactSpin",
     "DeviceScanThread", "UpdateCheckThread", "UpdateDownloadThread",
     "ReportsPanel", "build_hint_row", "make_hint_label", "run_in_background",
-    "hide_for_close", "CallThread",
+    "hide_for_close", "CallThread", "RobotIpCombo", "_LogHintLabel",
 ]

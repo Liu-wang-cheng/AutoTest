@@ -232,8 +232,30 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         combo_bar.addWidget(self.all_btn)
         combo_bar.addWidget(add_btn)
         combo_bar.addWidget(del_btn)
+        combo_bar.addWidget(reset_btn)   # 恢复默认靠左(用户 2026-12-11)
         combo_bar.addStretch(1)
-        combo_bar.addWidget(reset_btn)
+        # ★ 开始/停止/打开结果目录挪到「测试组合」这一行右侧(用户 2026-12-11):
+        #   原来单独占一行, 表格上方多一条空行
+        self.start_btn = QPushButton("开始循环清扫")
+        self.start_btn.setObjectName("runBtn")
+        self.start_btn.clicked.connect(self.start)
+        self.stop_btn = QPushButton("停止")
+        self.stop_btn.setObjectName("stopBtn")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop)
+        self.state_label = QLabel("")
+        self.state_label.setStyleSheet("color:#475569;font-size:12px;")
+        self.open_dir_btn = QPushButton("打开测试报告目录")
+        self.open_dir_btn.setObjectName("enduranceActionBtn")
+        self.open_dir_btn.clicked.connect(self._open_dir)
+        self.open_dir_btn.setToolTip("打开循环清扫测试报告目录")
+        combo_bar.addSpacing(10)
+        combo_bar.addWidget(self.state_label)
+        combo_bar.addSpacing(8)
+        combo_bar.addWidget(self.open_dir_btn)
+        combo_bar.addSpacing(8)
+        combo_bar.addWidget(self.start_btn)
+        combo_bar.addWidget(self.stop_btn)
         root.addLayout(combo_bar)
 
         self.table = QTableWidget(0, 6)
@@ -268,25 +290,6 @@ class LoopCleanPage(MapCacheMixin, QWidget):
         root.addWidget(self.table, 3)            # 组合表占主要高度
 
         self.table.itemChanged.connect(lambda *_: self._save_settings())
-        run_row = QHBoxLayout()
-        self.start_btn = QPushButton("开始循环清扫")
-        self.start_btn.setObjectName("runBtn")
-        self.start_btn.clicked.connect(self.start)
-        self.stop_btn = QPushButton("停止")
-        self.stop_btn.setObjectName("stopBtn")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop)
-        self.state_label = QLabel("")
-        self.state_label.setStyleSheet("color:#475569;font-size:12px;")
-        run_row.addWidget(self.start_btn)
-        run_row.addWidget(self.stop_btn)
-        run_row.addWidget(self.state_label)
-        run_row.addStretch(1)
-        self.open_dir_btn = QPushButton("打开结果目录")
-        self.open_dir_btn.setObjectName("enduranceActionBtn")
-        self.open_dir_btn.clicked.connect(self._open_dir)
-        run_row.addWidget(self.open_dir_btn)
-        root.addLayout(run_row)
 
         card = QFrame()
         card.setObjectName("chipStrip")
@@ -881,9 +884,9 @@ class LoopCleanPage(MapCacheMixin, QWidget):
     def shutdown(self):
         if self.is_running():
             self.worker.stop()
-            self.worker.wait(10000)
-            if self.worker is not None and self.worker.isRunning():
-                self.worker.wait()   # 运行中的 QThread 被析构会 qFatal
+            from gui.qthread_safe import detach_running_thread
+            # 3 秒收尾不成就脱管, 关窗不再卡几十秒
+            detach_running_thread(self.worker, 3000)
         self.runningChanged.emit(False)
 
 

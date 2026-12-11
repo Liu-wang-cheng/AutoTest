@@ -285,6 +285,9 @@ class AiConfigPage(QWidget):
         self._audit_worker.done.connect(self._on_library_audit_done)
         self._audit_worker.failed.connect(self._on_library_audit_failed)
         self._audit_worker.progress.connect(self._on_library_audit_progress)
+        # 审核完销毁线程对象: 否则每次审核都留一个挂着全部 entries 的
+        # QThread 在页面下, 多审核几次内存只涨不降(用户 2026-12-11)
+        self._audit_worker.finished.connect(self._audit_worker.deleteLater)
         self._audit_worker.start()
 
     def _on_library_audit_progress(self, text):

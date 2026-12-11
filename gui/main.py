@@ -141,13 +141,33 @@ def _install_crashlog():
             pass
 
 
-def _login_skipped():
-    """自动化/冒烟/打包自检不需要人工登录(用户 2026-12-10 内部工具)."""
+def _login_skip_reason():
+    """自动化/冒烟/打包自检不需要人工登录(用户 2026-12-10 内部工具).
+
+    返回跳过登录的**原因**(空串=需要正常登录)。留痕是为了排查"这次怎么没弹
+    登录窗"—— 用户 2026-12-11 反馈 2.0.58 遇到过一次, 但当时没有任何记录。
+    """
+    if "--no-login" in sys.argv:
+        return "命令行参数 --no-login"
+    if _is_frozen():
+        # ★ 打包版只认显式参数: 用户机器上残留的测试环境变量不能绕过登录
+        #   (2.0.58 出现过一次"没弹登录直接进主界面", 见用户 2026-12-11)
+        return ""
     if os.environ.get("AUTOTEST_SKIP_LOGIN") == "1":
-        return True
+        return "环境变量 AUTOTEST_SKIP_LOGIN=1"
     if os.environ.get("PYTEST_CURRENT_TEST"):
-        return True
-    return "--no-login" in sys.argv
+        return "环境变量 PYTEST_CURRENT_TEST(从测试进程继承)"
+    return ""
+
+
+def _is_frozen():
+    """是否打包运行(Nuitka 设 sys.frozen / 注入 __compiled__)."""
+    return bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
+
+
+def _login_skipped():
+    """兼容旧入口: 是否需要跳过登录."""
+    return bool(_login_skip_reason())
 
 
 def main():
@@ -162,7 +182,7 @@ def main():
     from PySide6.QtWidgets import QApplication
 
     from core.bootstrap import cleanup_update_leftovers, ensure_data_dirs
-    from core.logger import setup_logger
+    from core.logger import get_logger, setup_logger
     from gui.main_window import MainWindow
 
     ensure_data_dirs()      # 首次运行: 把 config/locators.yaml 等程序资源铺到数据目录
@@ -198,12 +218,21 @@ def main():
     if os.path.isfile(icon_path):
         app.setWindowIcon(QIcon(icon_path))
     # 账号登录(用户 2026-12-10, AP 同款接口; 只验证身份, 不限制功能权限)
-    if not _login_skipped():
+    log = get_logger()
+    skip_reason = _login_skip_reason()
+    if skip_reason:
+        # 留痕: 排查"这次怎么没弹登录窗"(用户 2026-12-11 反馈 2.0.58 遇到过)
+        log.info(f"[登录] 跳过登录(来源: {skip_reason})")
+    else:
         from PySide6.QtWidgets import QDialog
         from gui.login_dialog import LoginDialog
         dialog = LoginDialog()
         if dialog.exec() != QDialog.Accepted:
+            log.info("[登录] 用户取消登录, 退出程序")
             return 0
+        user = getattr(getattr(dialog, "user_edit", None), "text", lambda: "")()
+        log.info(f"[登录] 登录通过: {user.strip()}" if user.strip()
+                 else "[登录] 登录通过")
     # ★ 允许多开(用户 2026-12-01): 每台设备开一个实例, 各连各的机器人。
     #   同一台机器人被多个实例同时连接会争用 SDK 连接(连接慢/推流中断/发送失败),
     #   由 gui/device_lock.py 的**按 IP 连接锁**拦住; 重复 IP 会自动换空闲设备。

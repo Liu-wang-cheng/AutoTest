@@ -50,7 +50,7 @@ class SdkSetupDialog(QDialog):
         row.addWidget(choose)
         v.addLayout(row)
         self._refresh()
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def _refresh(self):
         info = sdk.check_sdk(self.target_dir)

@@ -4,6 +4,8 @@
 # ★ 拆分只为可读性 —— 这批类原先就在同一个模块里, 行为未改动。
 
 # 只导入本模块用到的名字(结构整理 2026-10-15)
+import time
+
 from PySide6.QtCore import (QEvent, QPoint, QRect, QSize, QTimer, Qt,
                             Signal)
 from PySide6.QtGui import (QAction, QColor, QFontMetrics, QKeySequence,
@@ -13,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QComboBox,
                                 QListWidget, QMenu, QSizePolicy, QSpacerItem,
                                 QSpinBox, QStyle, QStyleOptionViewItem,
                                 QStyledItemDelegate, QTextEdit, QToolButton,
-                                QWidget)
+                                QVBoxLayout, QWidget)
 from core.logger import get_logger
 from gui import schema
 from gui.style import (CASE_CHIP_W, CASE_STATE_ROLE, _ARROW_W,
@@ -27,6 +29,116 @@ class NoWheelComboBox(QComboBox):
 
     def wheelEvent(self, event):
         event.ignore()
+
+
+class RobotIpCombo(NoWheelComboBox):
+    """机器人 IP 下拉: 自绘弹层, 右边缘与输入框对齐、show 前一次定位。
+
+    原生 QComboBox 弹层 show 之后还会重定位/被宽度改动重排, 会"闪到
+    界面左边"; 这里不用原生弹层, 直接建 Qt.Popup 列表, 位置在 show()
+    **之前**定好, 之后不再移动(用户 2026-11-27 / 2026-12-11)。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._popup = None
+        self._popup_closed_at = 0.0
+
+    def eventFilter(self, obj, ev):
+        # Qt.Popup 点击外部会自己隐藏(不经过 hidePopup), 补记关闭时间,
+        # 否则紧接着的 showPopup 会把它重新打开 → 闪动(用户 2026-11-27)。
+        if (obj is self._popup and ev.type() in (QEvent.Hide, QEvent.Close)
+                and self._popup is not None):
+            self._popup = None
+            self._popup_closed_at = time.monotonic()
+        return super().eventFilter(obj, ev)
+
+    def popup_visible(self):
+        """自绘弹层是否正在显示(原生 view() 永远不可见, 不能拿它判断)。"""
+        return self._popup is not None and self._popup.isVisible()
+
+    def mousePressEvent(self, ev):
+        """已展开时点下拉按钮 = 关闭; 下次点击才重新打开(用户 2026-11-27)。"""
+        if self._popup is not None and self._popup.isVisible():
+            self._hide_custom_popup()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def showPopup(self):
+        # 再次点击下拉框本意是"关掉": Qt.Popup 会在点击时先自动关闭,
+        # 随后又走到 showPopup —— 200ms 内刚关过就直接返回, 否则会闪一下。
+        if self._popup is not None and self._popup.isVisible():
+            self._hide_custom_popup()
+            return
+        if time.monotonic() - self._popup_closed_at < 0.2:
+            return
+        self._hide_custom_popup()
+        n = self.count()
+        if n <= 0:
+            return
+        pop = QFrame(None, Qt.Popup)
+        pop.setObjectName("robotIpPopup")
+        pop.setStyleSheet(
+            "QFrame#robotIpPopup{background:#ffffff;border:1px solid #d9dee6;"
+            "border-radius:6px;}"
+            "QListWidget{border:none;background:#ffffff;outline:none;"
+            "font-size:12px;}"
+            "QListWidget::item{padding:5px 8px;}"
+            "QListWidget::item:selected{background:#eef4ff;color:#2563eb;}")
+        lay = QVBoxLayout(pop)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lst = QListWidget()
+        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        lst.setUniformItemSizes(True)
+        for i in range(n):
+            lst.addItem(self.itemText(i))
+        lst.setCurrentRow(max(0, self.currentIndex()))
+        lay.addWidget(lst)
+        fm = self.fontMetrics()
+        width = max(self.width(), min(
+            max(fm.horizontalAdvance(self.itemText(i)) for i in range(n)) + 24,
+            620))
+        rows = min(n, 12)
+        height = rows * (fm.height() + 10) + 8
+        lst.itemClicked.connect(lambda it: self._pick_row(lst.row(it), pop))
+        lst.itemActivated.connect(lambda it: self._pick_row(lst.row(it), pop))
+        pop.installEventFilter(self)
+        self._popup = pop
+        # ★ 必须在 show() 之前把位置和尺寸设好。以前 show 后再 move ——
+        #   窗口会先在默认位置(左上)映射一帧, 再跳到最终位置。
+        screen = self.screen().availableGeometry()
+        x = max(screen.left() + 4, min(
+            self.mapToGlobal(self.rect().topRight()).x() - width,
+            screen.right() - width - 4))
+        y = self.mapToGlobal(self.rect().bottomLeft()).y() + 2
+        y = min(y, screen.bottom() - height - 4)     # 下方放不下就上移
+        pop.setGeometry(x, y, width, height)
+        pop.show()
+        lst.setFocus()
+
+    def _pick_row(self, row, pop):
+        if row < 0:
+            return
+        self.setCurrentIndex(row)
+        data = self.itemData(row)
+        if data:
+            self.setEditText(str(data))
+        pop.close()
+        self.activated.emit(row)
+
+    def _hide_custom_popup(self):
+        if self._popup is not None:
+            try:
+                self._popup.close()
+                self._popup.deleteLater()
+            except Exception:
+                pass
+            self._popup = None
+        self._popup_closed_at = time.monotonic()
+
+    def hidePopup(self):
+        self._hide_custom_popup()
 
 
 def mouse_xy(ev):
@@ -248,8 +360,12 @@ class WrappedCombo(NoWheelComboBox):
                 h = max(fm.height() + 6, self._wrap.heightForWidth(w))
                 h = min(h, fm.lineSpacing() * self._MAX_LINES + 8)
                 target = max(self._base_h, h)
-                # 覆盖整个输入区高度, 否则底部会露出 QLineEdit 的文字
-                self._wrap.setGeometry(1, 1, w, target - 2)
+                # 覆盖整个输入区高度, 否则底部会露出 QLineEdit 的文字。
+                # ★ 内缩 2px: 原来贴边 1px, 白色覆盖层把下拉框 1px 的边框
+                #   盖住了 —— 左/上/下边框看起来"缺失"(用户 2026-12-11)
+                pad = 2
+                self._wrap.setGeometry(pad, pad, max(10, w - pad),
+                                       max(1, target - pad * 2))
                 self._wrap.show()
                 self._wrap.raise_()
                 if self.height() != target:
@@ -938,19 +1054,49 @@ def make_hint_label(text, color, align=Qt.AlignLeft):
     return lbl
 
 
-def build_hint_row(file_text="未选中用例", status_text="就绪"):
-    """一行提示: 用例状态(左) | 运行状态(中) | 环境提示(右)。
+class _LogHintLabel(QLabel):
+    """隐藏提示行的文字标签: 内容变化时写进运行日志(界面已不显示这些提示)."""
 
-    返回 (bar, file_label, status_label, env_status)。三条提示合并成一行是
-    用户 2026-11-06 的要求(原来是三行, 中间留白太多)。
+    def __init__(self, text, color, align, sink=None):
+        super().__init__(text)
+        self.setStyleSheet(f"color:{color};")
+        self.setWordWrap(True)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setAlignment(align | Qt.AlignVCenter)
+        self._sink = sink
+        self._last = str(text or "")
+
+    def setText(self, text):
+        text = str(text or "")
+        super().setText(text)
+        if not text:
+            self._last = ""
+            return
+        if text != self._last and self._sink is not None:
+            self._last = text
+            try:
+                self._sink(text)
+            except Exception:
+                pass
+
+
+def build_hint_row(file_text="未选中用例", status_text="就绪", on_text=None):
+    """提示行: 用例状态(左) | 运行状态(中) | 环境提示(右)。
+
+    ★ 用户 2026-12-11: 界面上不再显示这一行, 三条提示统一进运行日志 ——
+      on_text 收到每次文字变化, 由调用方写日志。
+
+    返回 (bar, file_label, status_label, env_status)。
     """
     bar = QWidget()
     lay = QHBoxLayout(bar)
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(16)
-    file_label = make_hint_label(file_text, "#94a3b8")
-    status_label = make_hint_label(status_text, "#64748b", Qt.AlignHCenter)
-    env_status = make_hint_label("", "#94a3b8", Qt.AlignRight)
+    file_label = _LogHintLabel(file_text, "#94a3b8", Qt.AlignLeft, on_text)
+    status_label = _LogHintLabel(status_text, "#64748b", Qt.AlignHCenter,
+                                 on_text)
+    env_status = _LogHintLabel("", "#94a3b8", Qt.AlignRight, on_text)
     lay.addWidget(file_label, 2)
     lay.addWidget(status_label, 3)
     lay.addWidget(env_status, 2)

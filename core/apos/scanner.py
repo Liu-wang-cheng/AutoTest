@@ -159,7 +159,8 @@ def local_cidrs():
     return out
 
 
-def scan(timeout=4.0, cancel_event=None, targets=None, verify=True, keep_ips=None):
+def scan(timeout=4.0, cancel_event=None, targets=None, verify=True,
+         keep_ips=None, verify_timeout=0.4):
     """UDP 广播扫描，返回 [{model, sn, ip, ...}]，按 IP 排序。
 
     verify=True: 再探测一次 TCP 8801，只返回**此刻确实能连**的设备
@@ -191,12 +192,14 @@ def scan(timeout=4.0, cancel_event=None, targets=None, verify=True, keep_ips=Non
                     send.sendto(payload, (target, _SEND_PORT))
                 except OSError as e:
                     log.debug(f"[扫描] 广播 {target} 失败(忽略): {e}")
-            deadline = time.time() + max(0.5, float(timeout))
-            # ★ 广播本身会丢包(实测同一批机器人某次会少一两台): 1s/2.2s/3.4s
-            #   各补发一次, 用多次广播覆盖漏收。
-            resend_times = (1.0, 2.2, 3.4)
-            resend_idx = 0
             start = time.time()
+            deadline = start + max(0.5, float(timeout))
+            # 快速刷新(AutopackDebugger 同款节奏): 0/0.3/0.6 秒各广播一次,
+            # 收到应答后只要安静 0.45 秒就提前结束, 不再死等满 6 秒
+            resend_times = (0.0, 0.3, 0.6)
+            resend_idx = 0
+            last_new = start
+            recv.settimeout(0.1)
             while time.time() < deadline:
                 if cancel_event is not None and cancel_event.is_set():
                     break
@@ -211,6 +214,10 @@ def scan(timeout=4.0, cancel_event=None, targets=None, verify=True, keep_ips=Non
                 try:
                     raw, peer = recv.recvfrom(65535)
                 except socket.timeout:
+                    # 已有应答且安静 0.45s → 列表已稳定, 提前返回
+                    if (result and time.time() - last_new >= 0.45
+                            and time.time() - start >= 0.7):
+                        break
                     continue
                 except OSError:
                     break
@@ -219,21 +226,26 @@ def scan(timeout=4.0, cancel_event=None, targets=None, verify=True, keep_ips=Non
                 except Exception as e:
                     log.debug(f"[扫描] {peer[0]} 响应解密失败: {e}")
                     continue
+                before = len(result)
                 for item in parse_response(text):
                     result[item["ip"]] = item
+                if len(result) > before:
+                    last_new = time.time()
         finally:
             send.close()
             recv.close()
     items = sorted(result.values(),
                    key=lambda x: tuple(int(p) for p in x["ip"].split(".")))
     if verify and items:
-        # 只保留 SDK 端口(8801)此刻可连的设备: 能连才允许出现在 IP 列表里。
-        # 机器人忙时首次探测可能超时，重试一次，避免把在线设备误过滤掉。
+        # 只保留 SDK 端口(8801)此刻可连的设备(休眠机器人可能只回 UDP)。
+        # ★ 单次快速探测(默认 0.4s、并发), 不做重试: 重试会把刷新拖慢 2~3s;
+        #   确实忙不过来的设备由 keep_ips / 重扫兜底。
         keep = {str(ip).strip() for ip in (keep_ips or ()) if str(ip).strip()}
         udp_count = len(items)
         with ThreadPoolExecutor(max_workers=min(16, len(items))) as ex:
             checks = list(ex.map(
-                lambda it: (it["ip"] in keep) or _probe_port_retry(it["ip"]),
+                lambda it: (it["ip"] in keep)
+                or _probe_port(it["ip"], SDK_TCP_PORT, verify_timeout),
                 items))
         items = [it for it, ok in zip(items, checks) if ok]
         log.debug(f"[扫描] UDP 应答 {udp_count} 台, 8801 可连 {len(items)} 台")
@@ -268,19 +280,28 @@ def tcp_fallback(cidr, reader, workers=64, timeout=0.3, cancel_event=None):
         return []
     hosts = list(net.hosts())[:512]
     opened = []
-    with ThreadPoolExecutor(max_workers=min(workers, max(1, len(hosts)))) as ex:
+    ex = ThreadPoolExecutor(max_workers=min(workers, max(1, len(hosts))))
+    try:
         futs = {ex.submit(_probe_port, str(ip), SDK_TCP_PORT, timeout): str(ip)
                 for ip in hosts}
         for fut in as_completed(futs):
             if cancel_event is not None and cancel_event.is_set():
+                # ★ 关窗/切页时扫描要尽快结束: 取消未开始的探测, 不能等
+                #   512 个主机的超时叠加(实测关窗卡 50 秒)
+                for f2 in futs:
+                    f2.cancel()
                 break
             try:
                 if fut.result():
                     opened.append(futs[fut])
             except Exception:
                 pass
+    finally:
+        ex.shutdown(wait=True)
     out = []
     for ip in sorted(opened, key=lambda s: tuple(int(p) for p in s.split("."))):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         try:
             info = reader(ip) or {}
         except Exception:

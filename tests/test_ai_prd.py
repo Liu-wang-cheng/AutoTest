@@ -32,6 +32,130 @@ def test_extract_text_txt_and_xlsx(tmp_path):
         ai_prd.extract_text(str(empty))
 
 
+def test_extract_text_only_voice_sheets(tmp_path):
+    """★ PRD 不止写语音时, 只解析语音相关工作表(用户 2026-12-11)。"""
+    import openpyxl
+    x = tmp_path / "prd.xlsx"
+    wb = openpyxl.Workbook()
+    other = wb.active
+    other.title = "需求说明"
+    other.append(["无关需求内容XYZ"])
+    other.append(["这一页讲的是产品外观与包装"])
+    voice = wb.create_sheet("7. Sound, Push, Emergency")
+    voice.append(["MR Voice Index", "语音播报场景", "中文"])
+    voice.append(["0001", "开机", "开机音效"])
+    wb.save(x)
+    text = ai_prd.extract_text(str(x))
+    assert "0001" in text and "开机音效" in text
+    assert "无关需求内容XYZ" not in text, "非语音工作表不该送进 AI"
+
+    # 识别不到语音表时退回整本(保持旧行为)
+    y = tmp_path / "plain.xlsx"
+    wb2 = openpyxl.Workbook()
+    ws = wb2.active
+    ws.title = "配置"
+    ws.append(["事件", "说明"])
+    ws.append(["error_fan_stuck", "风机异常"])
+    wb2.save(y)
+    text2 = ai_prd.extract_text(str(y))
+    assert "error_fan_stuck" in text2
+
+
+def test_voice_sheet_detection_ignores_generic_sound_sheet(tmp_path):
+    """★ 名称像语音但内容不是(如 Emergency/Sound 需求页)不能被当成语音页,
+    有表头强特征的语音表时只解析后者(用户 2026-12-11 询问识别准确性)。"""
+    import openpyxl
+    x = tmp_path / "prd.xlsx"
+    wb = openpyxl.Workbook()
+    emergency = wb.active
+    emergency.title = "Emergency requirements"
+    emergency.append(["紧急停机策略说明, 与语音无关"])
+    data = wb.create_sheet("数据表")
+    data.append(["语音序号", "触发场景"])
+    data.append(["0001", "开机"])
+    wb.save(x)
+    text = ai_prd.extract_text(str(x))
+    assert "0001" in text and "开机" in text
+    assert "紧急停机策略说明" not in text
+
+    # 页名像语音 + 有成规模的语音号 → 即使表头不认识也可选中
+    y = tmp_path / "sound.xlsx"
+    wb2 = openpyxl.Workbook()
+    ws = wb2.active
+    ws.title = "Sound list"
+    for i in range(1, 6):
+        ws.append([f"{i:04d}", f"场景{i}"])
+    wb2.save(y)
+    text2 = ai_prd.extract_text(str(y))
+    assert "0001" in text2 and "场景1" in text2
+
+    # 页名完全看不出来(其他语言/随便命名), 靠"语音号列"也能识别
+    z = tmp_path / "generic.xlsx"
+    wb3 = openpyxl.Workbook()
+    other = wb3.active
+    other.title = "说明"
+    other.append(["这里是产品需求, 与语音无关ABC"])
+    voice = wb3.create_sheet("Sheet3")
+    voice.append(["编号", "シナリオ"])
+    for i in range(1, 8):
+        voice.append([f"Q{i:03d}", f"シーン{i}"])
+    wb3.save(z)
+    text3 = ai_prd.extract_text(str(z))
+    assert "シーン1" in text3, "语言无关: 靠语音号列识别出语音页"
+    assert "与语音无关ABC" not in text3
+
+
+def test_verify_voice_sheets_ai_choice_and_fallback():
+    """AI 核对语音页: 正常返回用 AI 的选择; 坏 JSON/异常返回 None(调用方回退)。"""
+    previews = [
+        {"index": 1, "title": "需求说明", "preview": "产品需求"},
+        {"index": 2, "title": "Sheet3", "preview": "Q001 | 开机"},
+    ]
+    assert ai_prd.verify_voice_sheets(
+        previews, ["需求说明"], lambda p: '{"sheets": [2]}') == ["Sheet3"]
+
+    def boom(_p):
+        raise RuntimeError("relay down")
+
+    assert ai_prd.verify_voice_sheets(previews, [], lambda p: "不是 JSON") is None
+    assert ai_prd.verify_voice_sheets(previews, [], boom) is None
+    assert ai_prd.verify_voice_sheets(previews, [],
+                                      lambda p: '{"sheets": [9]}') is None
+
+
+def test_extract_text_respects_given_sheets(tmp_path):
+    """AI 核对选定的工作表优先于本地规则。"""
+    import openpyxl
+    x = tmp_path / "prd.xlsx"
+    wb = openpyxl.Workbook()
+    a = wb.active
+    a.title = "说明"
+    a.append(["无关内容ABC"])
+    b = wb.create_sheet("自定义页")
+    b.append(["0001", "开机"])
+    wb.save(x)
+    text = ai_prd.extract_text(str(x), sheets=["自定义页"])
+    assert "0001" in text and "无关内容ABC" not in text
+
+
+def test_extract_text_docx_only_voice_tables(tmp_path):
+    """docx 同样优先只取语音相关表格。"""
+    docx = pytest.importorskip("docx")
+    d = docx.Document()
+    d.add_paragraph("无关需求描述ABC")
+    d.add_paragraph("语音说明: 播报时机如下")
+    table = d.add_table(rows=2, cols=2)
+    table.rows[0].cells[0].text = "语音序号"
+    table.rows[0].cells[1].text = "触发场景"
+    table.rows[1].cells[0].text = "0066"
+    table.rows[1].cells[1].text = "风机异常"
+    p = tmp_path / "prd.docx"
+    d.save(p)
+    text = ai_prd.extract_text(str(p))
+    assert "0066" in text and "风机异常" in text
+    assert "无关需求描述ABC" not in text
+
+
 def test_build_messages_only_fault_voice_and_code():
     msgs = ai_prd.build_messages("PRD", EVENTS)
     text = msgs[1]["content"]
@@ -336,6 +460,45 @@ def test_voice_catalog_filters_and_resolves_reuse(tmp_path):
     assert [i["voice"] for i in out] == ["066", "050"]
     assert out[0]["note"].startswith("复用Q066")
     assert out[0]["kind"] == "故障"
+
+
+def test_split_text_chunks_and_merge():
+    """长 PRD 按行/表格边界分段, 不丢内容; 多段结果按 事件+语音 去重合并。"""
+    text = "### Sheet: A\n" + "\n".join(f"a{i}" for i in range(300)) \
+        + "\n### Sheet: B\n" + "\n".join(f"b{i}" for i in range(300))
+    chunks = ai_prd.split_text_chunks(text, 1000)
+    assert len(chunks) > 1
+    assert "\n".join(chunks) == text
+    assert any(c.startswith("### Sheet: B") for c in chunks[1:]), \
+        "遇到新 Sheet 应尽量从表格边界断开"
+
+    merged = ai_prd.merge_parsed_items([
+        {"event": "e1", "voice": "001", "name": "甲"},
+        {"event": "e1", "voice": "001", "fault_code": "9"},
+        {"event": "e1", "voice": "002", "name": "乙"},
+    ])
+    assert len(merged) == 2
+    assert merged[0]["fault_code"] == "9"
+    assert merged[1]["voice"] == "002"
+
+
+def test_parse_prd_splits_long_text_into_segments(monkeypatch, tmp_path):
+    """超过单次上限的 PRD 不再直接截断: 分多段调用 AI 并合并结果。"""
+    lines = [f"row {i} 语音事件说明 {i:04d}" for i in range(800)]
+    p = tmp_path / "long.txt"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    calls = []
+
+    def fake(base, key, model, messages, **kwargs):
+        calls.append(1)
+        return json.dumps({"items": [{"event": "error_fan_stuck",
+                                      "voice": "066"}]})
+
+    monkeypatch.setattr(ai_prd, "call_relay", fake)
+    items = ai_prd.parse_prd(str(p), EVENTS, "https://x/v1", "", "m",
+                             max_chars=2000)
+    assert len(calls) >= 2, "长 PRD 应该分段多次请求"
+    assert len(items) == 1 and items[0]["event"] == "error_fan_stuck"
 
 
 def test_parse_prd_applies_voice_catalog(monkeypatch, tmp_path):

@@ -31,7 +31,9 @@ def acquire(ip):
     if ip in _LOCKS:
         return True
     lock = QLockFile(_lock_path(ip))
-    if not lock.tryLock(200):
+    # 50ms 足够拿到本机锁文件; 被别的实例占用时立刻失败并提示,
+    # 不要卡 UI(用户 2026-12-11 反馈切换 IP 时偶发卡顿)
+    if not lock.tryLock(50):
         return False
     _LOCKS[ip] = lock
     return True

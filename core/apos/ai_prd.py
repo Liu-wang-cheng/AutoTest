@@ -15,6 +15,9 @@ import json
 import re
 
 from core.file_guard import check_file_readable
+from core.logger import get_logger
+
+log = get_logger()
 
 DEFAULT_TIMEOUT = 180
 MAX_PRD_CHARS = 90000
@@ -36,50 +39,348 @@ def is_1m_model(model):
 
 
 
-def _read_xlsx(path):
+#: 语音相关工作表的名称特征(多语言: 中/英/日/韩/法/德/西/葡/印尼等)
+_VOICE_SHEET_NAME_STRONG = (
+    "语音", "音声", "음성", "voice", "sound", "snd", "audio", "播报",
+    "声音", "喇叭", "melody", "voix", "stimme", "sonido", "voz", "suara",
+    "hlas", "glos",
+)
+#: 泛词页名(只有确实带语音号数据时才算语音页, 避免 Emergency 需求页误判)
+_VOICE_SHEET_NAME_WEAK = ("emergency",)
+_VOICE_SHEET_NAME_HINTS = _VOICE_SHEET_NAME_STRONG + _VOICE_SHEET_NAME_WEAK
+#: 语音相关工作表的表头特征(强特征, 多语言)
+_VOICE_HEADER_HINTS = ("语音序号", "语音编号", "语音播报", "语音内容",
+                       "播报场景", "音声番号", "음성 번호", "voice index",
+                       "voiceindex", "voice id", "voice no", "voice number",
+                       "mr voice index", "lite voice index")
+
+
+def _sheet_header_text(ws, rows=12):
+    parts = []
+    try:
+        for i, row in enumerate(ws.iter_rows(min_row=1, max_row=rows,
+                                             values_only=True)):
+            for cell in row:
+                text = str(cell or "").strip()
+                if text:
+                    parts.append(text)
+    except Exception:
+        return ""
+    return " ".join(parts).lower()
+
+
+def _has_voice_numbers(ws, rows=80):
+    """表里是否有成规模的语音号(Q001/0001 这类 3~4 位编号)。"""
+    hits = 0
+    try:
+        for i, row in enumerate(ws.iter_rows(min_row=1, max_row=rows,
+                                             values_only=True)):
+            for cell in row:
+                text = str(cell or "").strip()
+                if re.fullmatch(r"[Qq]?\d{3,4}", text):
+                    hits += 1
+                    if hits >= 3:
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def _has_voice_column(ws, rows=300):
+    """是否有「语音号列」: 3~4 位编号占该列非空值 60% 以上。
+
+    ★ 语言无关: 页名/表头可能是英/日/韩/法/德等任意语言, 但语音号列的
+      形式固定(Q001/0001/001); 用它兜底识别比猜页名可靠(用户 2026-12-11)。
+    """
+    cols = {}
+    try:
+        for i, row in enumerate(ws.iter_rows(max_row=rows,
+                                             values_only=True)):
+            if i >= rows:
+                break
+            for idx, cell in enumerate(row):
+                text = str(cell or "").strip()
+                if not text:
+                    continue
+                hit = cols.setdefault(idx, [0, 0])
+                hit[1] += 1
+                if re.fullmatch(r"[Qq]?\d{3,4}", text):
+                    hit[0] += 1
+    except Exception:
+        return False
+    return any(v >= 5 and n and v / n >= 0.6 for v, n in cols.values())
+
+
+def sheet_previews(path, max_rows=4, max_cells=8, max_len=60):
+    """xlsx: 每张工作表的前几行摘要(给 AI 核对哪一页是语音定义页)。"""
     check_file_readable(path, "PRD")
+    if not str(path).lower().endswith((".xlsx", ".xlsm")):
+        return []
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=True)
-    lines = []
+    out = []
+    try:
+        for i, ws in enumerate(wb.worksheets, 1):
+            rows = []
+            for row in ws.iter_rows(min_row=1, max_row=max_rows,
+                                    values_only=True):
+                cells = [str(c).strip()[:max_len] for c in row
+                         if c is not None and str(c).strip()]
+                if cells:
+                    rows.append(" | ".join(cells[:max_cells]))
+                if len(rows) >= 3:
+                    break
+            out.append({"index": i, "title": str(ws.title),
+                        "preview": " / ".join(rows)[:600]})
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    return out
+
+
+def local_voice_sheet_titles(path):
+    """本地规则识别出的语音页名称(给 AI 核对时作参考)。"""
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(path, data_only=True)
+        try:
+            return [str(ws.title) for ws in _voice_sheets(wb)]
+        finally:
+            wb.close()
+    except Exception:
+        return []
+
+
+def verify_voice_sheets(previews, local_titles, call):
+    """让 AI 核对/纠正本地选出的语音页; 返回工作表名称列表(失败返回 None)。
+
+    previews: sheet_previews() 结果; call(prompt)->str。
+    ★ 语言无关: AI 看的是每页前几行内容, 页名是任意语言都能判断。
+    """
+    if not previews:
+        return None
+    lines = [f"{p['index']}. {p['title']}\n   预览: {p['preview']}"
+             for p in previews]
+    hint = ("本地初步判断可能是: " + "、".join(local_titles)
+            if local_titles else "本地未识别出语音页")
+    prompt = (
+        "下面是扫地机器人 PRD 工作簿的全部工作表(编号. 名称 + 前几行内容)。"
+        "请判断哪些工作表是「语音定义/语音播报清单」页——特征是包含语音序号"
+        "(Q001/0001 这类)、语音场景/播报文案/多语言翻译列。只选真正含语音"
+        "定义的表, 不要选需求、状态、协议、阈值等其它表; 多语言 PRD 的语音表"
+        "可能是任意语言命名。\n" + hint + "\n\n" + "\n".join(lines) + "\n\n"
+        "严格输出 JSON: {\"sheets\":[工作表编号,...]}；没有任何语音表输出 "
+        "{\"sheets\":[]}。")
+    try:
+        reply = str(call(prompt) or "")
+    except Exception:
+        return None
+    m = re.search(r"\{.*\}", reply, re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return None
+    nums = data.get("sheets") if isinstance(data, dict) else data
+    if not isinstance(nums, (list, tuple)):
+        return None
+    by_index = {p["index"]: p["title"] for p in previews}
+    titles = []
+    for n in nums:
+        try:
+            idx = int(n)
+        except (TypeError, ValueError):
+            continue
+        title = by_index.get(idx)
+        if title and title not in titles:
+            titles.append(title)
+    return titles or None
+
+
+def _voice_sheets(wb):
+    """挑出工作簿里与语音相关的工作表; 一张都没识别到返回 [](调用方用全部)。
+
+    语言无关 + 分级:
+      1. 表头有语音特征(多语言) → 采纳;
+      2. 页名是语音词(多语言/中英日韩法德西葡印尼) → 采纳;
+      3. 页名只有泛词(emergency) → 必须确实带语音号列才采纳;
+      4. 页名完全看不出来 → 有成规模的语音号列也采纳;
+      5. 都不满足 → 返回空, 回退整本(宁多带, 不误丢)。
+    """
+    by_header, by_name, by_data = [], [], []
     for ws in wb.worksheets:
-        lines.append(f"### Sheet: {ws.title}")
+        head = _sheet_header_text(ws)
+        if head and any(k in head for k in _VOICE_HEADER_HINTS):
+            by_header.append(ws)
+            continue
+        name = str(ws.title or "").lower()
+        if any(k in name for k in _VOICE_SHEET_NAME_STRONG):
+            by_name.append(ws)
+            continue
+        if any(k in name for k in _VOICE_SHEET_NAME_WEAK) and \
+                _has_voice_numbers(ws):
+            by_name.append(ws)
+            continue
+        if _has_voice_column(ws):
+            by_data.append(ws)
+    picked = []
+    for ws in by_header + by_name + by_data:
+        if ws not in picked:
+            picked.append(ws)
+    return picked
+
+
+def _read_xlsx(path, max_chars=None, only_titles=None):
+    """读取 xlsx 为文本; 只解析语音相关的工作表, 边读边截断。
+
+    ★ 用户 2026-12-11: 很多 PRD 不止写语音(需求/状态/协议都在同一个工作簿),
+      整本送 AI 既浪费上下文又会干扰映射; 先按工作表名/表头挑出语音表,
+      识别不到语音表时才退回整本。
+    ★ 以前一次性把整本工作簿拼成完整文本再截断, 大 PRD 会先占几百 MB
+      (解析时内存峰值 1.5GB)。现在到量即停 + 及时 close。
+    """
+    check_file_readable(path, "PRD")
+    import openpyxl
+    # ★ 不能用 read_only: 本项目的 PRD 工作簿 dimension 标记不完整,
+    #   read_only 只能读到每张表的第 1 个单元格(实测 9 万字符变 190)。
+    #   普通模式 + 边读边截断 + 及时 close 即可控制峰值。
+    wb = openpyxl.load_workbook(path, data_only=True)
+    limit = int(max_chars or 0)
+    try:
+        if only_titles:
+            wanted = {str(t) for t in only_titles}
+            sheets = [ws for ws in wb.worksheets
+                      if str(ws.title) in wanted]
+            if not sheets:
+                sheets = wb.worksheets
+        else:
+            voice_sheets = _voice_sheets(wb)
+            sheets = voice_sheets or wb.worksheets
+            if voice_sheets and len(voice_sheets) < len(wb.worksheets):
+                try:
+                    log.info("[PRD] 只解析语音相关工作表: %s" % ", ".join(
+                        str(ws.title) for ws in voice_sheets))
+                except Exception:
+                    pass
+        lines = _collect_sheets(sheets, limit)
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    return "\n".join(lines)
+
+
+def _collect_sheets(sheets, limit):
+    """把若干工作表拼成文本行; limit>0 时到量即停。"""
+    lines, size = [], 0
+    for ws in sheets:
+        if limit and size >= limit:
+            break
+        head = f"### Sheet: {ws.title}"
+        lines.append(head)
+        size += len(head) + 1
         for row in ws.iter_rows(values_only=True):
             cells = [str(x).strip() for x in row
                      if x is not None and str(x).strip()]
             if cells:
-                lines.append(" | ".join(cells))
-    return "\n".join(lines)
+                line = " | ".join(cells)
+                lines.append(line)
+                size += len(line) + 1
+                if limit and size >= limit:
+                    break
+    return lines
 
 
-def _read_docx(path):
+def _voice_tables(doc):
+    """docx 里表头带语音特征的表格(找到就只解析这些表)."""
+    out = []
+    for table in doc.tables:
+        try:
+            head = " ".join(c.text for c in table.rows[0].cells
+                            if str(c.text or "").strip()).lower()
+        except Exception:
+            continue
+        if any(k in head for k in _VOICE_HEADER_HINTS) or any(
+                k in head for k in ("语音", "voice", "sound", "播报")):
+            out.append(table)
+    return out
+
+
+def _read_docx(path, max_chars=None):
     check_file_readable(path, "PRD")
     import docx
     doc = docx.Document(path)
-    lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-    for table in doc.tables:
+    lines = []
+    size = 0
+    limit = int(max_chars or 0)
+    voice_tables = _voice_tables(doc)
+    in_voice_doc = bool(voice_tables)
+    if in_voice_doc:
+        try:
+            log.info("[PRD] 只解析语音相关表格: %d 张" % len(voice_tables))
+        except Exception:
+            pass
+    for p in doc.paragraphs:
+        text = p.text.strip()
+        if not text:
+            continue
+        if in_voice_doc and not any(
+                k in text.lower() for k in ("语音", "voice", "sound", "播报")):
+            continue        # 语音文档里只带上与语音相关的说明段落
+        lines.append(text)
+        size += len(text) + 1
+        if limit and size >= limit:
+            return "\n".join(lines)
+    for table in (voice_tables if in_voice_doc else doc.tables):
         for row in table.rows:
             cells = [c.text.strip() for c in row.cells if c.text.strip()]
             if cells:
-                lines.append(" | ".join(cells))
+                line = " | ".join(cells)
+                lines.append(line)
+                size += len(line) + 1
+                if limit and size >= limit:
+                    return "\n".join(lines)
     return "\n".join(lines)
 
 
-def _read_pdf(path):
+def _read_pdf(path, max_chars=None):
     from pypdf import PdfReader
     reader = PdfReader(path)
-    return "\n".join((page.extract_text() or "") for page in reader.pages)
+    lines = []
+    size = 0
+    limit = int(max_chars or 0)
+    try:
+        for page in reader.pages:
+            text = page.extract_text() or ""
+            lines.append(text)
+            size += len(text) + 1
+            if limit and size >= limit:
+                break
+    finally:
+        try:
+            reader.close()
+        except Exception:
+            pass
+    return "\n".join(lines)
 
 
-def extract_text(path, max_chars=MAX_PRD_CHARS):
-    """把 PRD 文件读成纯文本；不支持的格式或空文档抛 ValueError。"""
+def extract_text(path, max_chars=MAX_PRD_CHARS, sheets=None):
+    """把 PRD 文件读成纯文本；不支持的格式或空文档抛 ValueError。
+
+    sheets: 只解析这些工作表(名称列表); 为空则由本地规则识别语音页。
+    """
     check_file_readable(path, "PRD")
     low = str(path).lower()
     if low.endswith((".xlsx", ".xlsm")):
-        text = _read_xlsx(path)
+        text = _read_xlsx(path, max_chars, only_titles=sheets)
     elif low.endswith(".docx"):
-        text = _read_docx(path)
+        text = _read_docx(path, max_chars)
     elif low.endswith(".pdf"):
-        text = _read_pdf(path)
+        text = _read_pdf(path, max_chars)
     elif low.endswith(".doc"):
         raise ValueError("不支持旧版 .doc，请另存为 .docx")
     elif low.endswith((".txt", ".md", ".csv", ".json")):
@@ -173,22 +474,28 @@ def _voice_rows_from_xlsx(path):
     wb = openpyxl.load_workbook(path)
     ws = wb["主机语音定义"] if "主机语音定义" in wb.sheetnames else None
     rows = []
-    if ws is not None:
-        for row in ws.iter_rows(min_row=2):
-            values = [c.value for c in row]
-            texts = [_cell_text(v) for v in values[:8]]
-            qid_text = texts[0].upper()
-            if not qid_text.startswith("Q"):
-                continue
-            m = re.search(r"\d+", qid_text)
-            if not m:
-                continue
-            struck = any(bool(getattr(c.font, "strike", False))
-                         for c in row[:8])
-            rows.append({"qid": int(m.group(0)), "texts": texts,
-                         "struck": struck,
-                         # PRD 表头就是 Q 号 → 显示时保留 Q(HS4)
-                         "label": f"Q{int(m.group(0)):03d}"})
+    try:
+        if ws is not None:
+            for row in ws.iter_rows(min_row=2):
+                values = [c.value for c in row]
+                texts = [_cell_text(v) for v in values[:8]]
+                qid_text = texts[0].upper()
+                if not qid_text.startswith("Q"):
+                    continue
+                m = re.search(r"\d+", qid_text)
+                if not m:
+                    continue
+                struck = any(bool(getattr(c.font, "strike", False))
+                             for c in row[:8])
+                rows.append({"qid": int(m.group(0)), "texts": texts,
+                             "struck": struck,
+                             # PRD 表头就是 Q 号 → 显示时保留 Q(HS4)
+                             "label": f"Q{int(m.group(0)):03d}"})
+    finally:
+        try:
+            wb.close()      # 及时释放工作簿(大 PRD 解析时内存峰值)
+        except Exception:
+            pass
     if rows:
         return rows
     # ★ 其它项目 PRD 的语音表格式不同(LG MR: 语音-故障-推送, 列为
@@ -1056,13 +1363,126 @@ def _digits(value):
     return m.group(0) if m else ""
 
 
-def parse_prd(path, events, base_url, api_key, model, led_names=None,
-              max_chars=MAX_PRD_CHARS, max_tokens=DEFAULT_MAX_TOKENS,
-              voice_catalog=None):
-    """完整流程：读 PRD → 调中转站 → 返回解析条目。"""
-    text = extract_text(path, max_chars=max_chars)
+def _mem_log(tag):
+    """解析各阶段的内存留痕(排查"解析时内存疯涨", 用户 2026-12-11)."""
+    try:
+        from core import memlog
+        memlog.log_once(tag)
+    except Exception:
+        pass
+
+
+#: 长 PRD 最多拆成几段逐段送 AI(总读取预算 = 单段上限 × 该值)
+MAX_TEXT_CHUNKS = 6
+
+
+def text_total_chars(max_chars):
+    """长 PRD 分段解析时允许读取的总字符数(超过才真正截断)。"""
+    n = max(1000, int(max_chars or MAX_PRD_CHARS))
+    return n * MAX_TEXT_CHUNKS
+
+
+def split_text_chunks(text, chunk_chars):
+    """把长 PRD 文本按行切成多段(优先在 `### Sheet:` 边界断开)。
+
+    单段超过 chunk_chars 才拆; 单行本身超长时按字符硬切, 避免一段永远超限。
+    """
+    text = str(text or "")
+    chunk = max(1000, int(chunk_chars or 0))
+    if not text:
+        return []
+    if len(text) <= chunk:
+        return [text]
+    chunks, cur, size = [], [], 0
+    for line in text.split("\n"):
+        line_len = len(line) + 1
+        # 遇到新的 Sheet 标题 → 先收尾上一段(表格是天然边界);
+        # 普通行则按字符预算切
+        if cur and (size + line_len > chunk or line.startswith("### Sheet:")):
+            chunks.append("\n".join(cur))
+            cur, size = [], 0
+        while len(line) > chunk:
+            if cur:
+                chunks.append("\n".join(cur))
+                cur, size = [], 0
+            chunks.append(line[:chunk])
+            line = line[chunk:]
+        cur.append(line)
+        size += len(line) + 1
+    if cur:
+        chunks.append("\n".join(cur))
+    return [c for c in chunks if c.strip()]
+
+
+def _voice_digits(value):
+    m = re.search(r"\d+", str(value or ""))
+    return m.group(0) if m else ""
+
+
+def merge_parsed_items(items):
+    """多段/多批解析结果合并: 同一事件+语音只保留一条, 空字段用后到的补。
+
+    ★ 语音号先归一成纯数字(Q066/066/66 视为同一个), 空语音的同事件行
+      并进已有行 —— 否则长 PRD 分段后会出现同一事件两行(代码审查 2026-12-12)。
+    """
+    out, order = {}, []
+    by_event = {}
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        event = str(it.get("event") or "")
+        voice = _voice_digits(it.get("voice"))
+        key = (event, voice)
+        cur = out.get(key)
+        if cur is None and not voice and event in by_event:
+            # 本段没给语音号: 并进该事件已有的那一条(通常是上一段给的)
+            key = by_event[event]
+            cur = out.get(key)
+        if cur is None:
+            out[key] = dict(it)
+            order.append(key)
+            if event:
+                by_event.setdefault(event, key)
+            continue
+        for k, v in it.items():
+            if str(v or "").strip() and not str(cur.get(k) or "").strip():
+                cur[k] = v
+    return [out[k] for k in order]
+
+
+def parse_text(text, events, base_url, api_key, model, led_names=None,
+               max_tokens=DEFAULT_MAX_TOKENS, voice_catalog=None):
+    """对一段 PRD 文本调用一次 AI 并解析成条目(单次请求)。"""
     messages = build_messages(text, events, led_names, voice_catalog)
-    content = call_relay(base_url, api_key, model, messages,
-                         max_tokens=max_tokens)
+    try:
+        content = call_relay(base_url, api_key, model, messages,
+                             max_tokens=max_tokens)
+    finally:
+        _mem_log("(PRD解析-AI调用结束)")
     items = parse_response(content, events)
     return apply_voice_catalog(items, voice_catalog)
+
+
+def parse_prd(path, events, base_url, api_key, model, led_names=None,
+              max_chars=MAX_PRD_CHARS, max_tokens=DEFAULT_MAX_TOKENS,
+              voice_catalog=None, progress=None):
+    """完整流程：读 PRD →（超长自动分段）逐段调 AI → 合并返回条目。
+
+    ★ 用户 2026-12-11: PRD 超过单次上限(9 万/90 万字符)时不再直接截断丢弃,
+      而是按行/表格边界拆成多段分别解析, 末段事件也能映射出来。
+    """
+    _mem_log("(PRD解析-开始)")
+    text = extract_text(path, max_chars=text_total_chars(max_chars))
+    _mem_log("(PRD解析-读完文件)")
+    segments = split_text_chunks(text, max_chars)
+    items = []
+    for i, seg in enumerate(segments, 1):
+        if progress is not None:
+            try:
+                progress(i, len(segments))
+            except Exception:
+                pass
+        items.extend(parse_text(seg, events, base_url, api_key, model,
+                                led_names, max_tokens=max_tokens,
+                                voice_catalog=voice_catalog))
+    return merge_parsed_items(items)

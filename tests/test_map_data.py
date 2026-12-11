@@ -433,6 +433,35 @@ def test_fetch_map_isolated_reuses_until_token_changes(monkeypatch):
         md.invalidate_shared_map()
 
 
+def test_invalidate_shared_map_does_not_block_when_fetch_holds_lock():
+    """★ 切 IP 时地图读取可能正持锁(SSH 可卡几十秒); 失效必须非阻塞,
+    否则 UI 线程卡死 —— 用户 2026-12-11 反馈的快速切 IP 无响应。"""
+    import threading
+    import time
+    import core.apos.map_data as md
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with md._MAP_IO_LOCK:      # 模拟正在读地图
+            held.set()
+            release.wait(3)
+
+    t = threading.Thread(target=holder)
+    t.start()
+    try:
+        assert held.wait(1)
+        t0 = time.time()
+        md.invalidate_shared_map("1.2.3.4")
+        assert time.time() - t0 < 0.1, "invalidate 不能在 UI 线程等锁"
+        assert "1.2.3.4" in md._PENDING_INVALIDATE
+    finally:
+        release.set()
+        t.join(2)
+        md._PENDING_INVALIDATE.clear()
+
+
 def test_read_active_map_without_map_raises_no_map():
     """设备没有地图是正常状态, 不能当成读取失败(用户 2026-12-07)."""
     import core.apos.map_data as md

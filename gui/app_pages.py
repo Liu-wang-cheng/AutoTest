@@ -6,12 +6,10 @@
 """
 import os
 import re
-import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
-                                QListWidget, QScrollArea,
-                                QPushButton, QStackedWidget,
+                                QScrollArea, QPushButton, QStackedWidget,
                                 QVBoxLayout, QWidget)
 from gui.card_messagebox import QMessageBox
 
@@ -23,7 +21,7 @@ from gui.real_fault_page import RealFaultPage
 from gui.relocation_page import RelocationPage, RelocCloseFilter
 from gui.recharge_page import RechargePage
 from gui.sdk_setup import ensure_sdk
-from gui.widgets import NoWheelComboBox
+from gui.widgets import RobotIpCombo
 _NAV_QSS = """
 QPushButton#pageTab {
     background: transparent; border: none; border-left: 3px solid transparent;
@@ -44,117 +42,9 @@ QLabel#railVersion { color: #94a3b8; font-size: 11px; padding: 8px 16px; }
 """
 
 
-class _RobotIpCombo(NoWheelComboBox):
-    """导航条 IP 下拉: 自绘弹层, 右边缘与输入框对齐、一次定位(用户 2026-11-27)。
-
-    原生 QComboBox 弹层在 show 之后还会重定位, 无论怎么挪都会看到"右→左"的
-    位移; 这里不用原生弹层, 直接建一个 Qt.Popup 列表, 位置只算一次。
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._popup = None
-        self._popup_closed_at = 0.0
-
-    def eventFilter(self, obj, ev):
-        # Qt.Popup 点击外部会自己隐藏(不经过 hidePopup), 这里补记关闭时间,
-        # 否则紧接着的 showPopup 会把它重新打开 → 闪动(用户 2026-11-27)。
-        if (obj is self._popup and ev.type() in (QEvent.Hide, QEvent.Close)
-                and self._popup is not None):
-            self._popup = None
-            self._popup_closed_at = time.monotonic()
-        return super().eventFilter(obj, ev)
-
-    def mousePressEvent(self, ev):
-        """已展开时点下拉按钮 = 关闭; 下次点击才重新打开(用户 2026-11-27)。"""
-        if self._popup is not None and self._popup.isVisible():
-            self._hide_custom_popup()
-            ev.accept()
-            return
-        super().mousePressEvent(ev)
-
-    def showPopup(self):
-        # ★ 再次点击下拉框本意是"关掉": Qt.Popup 会在点击时先自动关闭,
-        #   随后又走到 showPopup —— 200ms 内刚关过就直接返回, 否则会闪一下。
-        if self._popup is not None and self._popup.isVisible():
-            self._hide_custom_popup()
-            return
-        if time.monotonic() - self._popup_closed_at < 0.2:
-            return
-        self._hide_custom_popup()
-        n = self.count()
-        if n <= 0:
-            return
-        pop = QFrame(None, Qt.Popup)
-        pop.setObjectName("robotIpPopup")
-        pop.setStyleSheet(
-            "QFrame#robotIpPopup{background:#ffffff;border:1px solid #d9dee6;"
-            "border-radius:6px;}"
-            "QListWidget{border:none;background:#ffffff;outline:none;"
-            "font-size:12px;}"
-            "QListWidget::item{padding:5px 8px;}"
-            "QListWidget::item:selected{background:#eef4ff;color:#2563eb;}")
-        lay = QVBoxLayout(pop)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lst = QListWidget()
-        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        lst.setUniformItemSizes(True)
-        for i in range(n):
-            lst.addItem(self.itemText(i))
-        lst.setCurrentRow(max(0, self.currentIndex()))
-        lay.addWidget(lst)
-        fm = self.fontMetrics()
-        width = max(self.width(), min(
-            max(fm.horizontalAdvance(self.itemText(i)) for i in range(n)) + 24,
-            620))
-        rows = min(n, 12)
-        pop.resize(width, rows * (fm.height() + 10) + 8)
-        lst.itemClicked.connect(lambda it: self._pick_row(lst.row(it), pop))
-        lst.itemActivated.connect(lambda it: self._pick_row(lst.row(it), pop))
-        pop.installEventFilter(self)
-        self._popup = pop
-        # ★ 先不显示内容 → show() 让 Qt 完成它自己的定位 → 下一拍按
-        #   输入框右边缘重排 → 再打开绘制。用户只看到最终位置, 不会滑动。
-        pop.setUpdatesEnabled(False)
-        pop.show()
-        QTimer.singleShot(0, lambda p=pop, w=width: self._place_custom_popup(p, w))
-        lst.setFocus()
-
-    def _place_custom_popup(self, pop, width):
-        if pop is not self._popup:
-            return
-        try:
-            right = self.mapToGlobal(self.rect().topRight()).x()
-            screen = self.screen().availableGeometry()
-            x = max(screen.left() + 4, right - width)
-            y = self.mapToGlobal(self.rect().bottomLeft()).y() + 2
-            pop.move(x, y)
-        finally:
-            pop.setUpdatesEnabled(True)
-            pop.update()
-
-    def _pick_row(self, row, pop):
-        if row < 0:
-            return
-        self.setCurrentIndex(row)
-        ip = self.itemData(row)
-        if ip:
-            self.setEditText(str(ip))
-        pop.close()
-        self.activated.emit(row)
-
-    def _hide_custom_popup(self):
-        if self._popup is not None:
-            try:
-                self._popup.close()
-                self._popup.deleteLater()
-            except Exception:
-                pass
-            self._popup = None
-        self._popup_closed_at = time.monotonic()
-
-    def hidePopup(self):
-        self._hide_custom_popup()
+# 自绘 IP 下拉已移到 gui.widgets.RobotIpCombo(导航条与设备页共用);
+# 保留旧类名别名, 老代码/测试不需要改。
+_RobotIpCombo = RobotIpCombo
 
 
 class PageNav(QWidget):
@@ -346,13 +236,16 @@ class PageNav(QWidget):
         fm = combo.fontMetrics()
         current = combo.currentText().strip()
         width = max(150, min(fm.horizontalAdvance(current) + 34, 240))
-        if combo.width() != width:
+        # ★ 下拉打开时不要改输入框宽度: 会让 popup 重新定位, 出现"闪到界面
+        #   左上角"的现象(用户 2026-12-11)
+        if not combo.popup_visible() and combo.width() != width:
             combo.setFixedWidth(width)
         items = [combo.itemText(i) for i in range(combo.count())]
         longest = max((fm.horizontalAdvance(t) for t in items), default=0)
         view = combo.view()
         want = max(width, min(longest + 18, 620))
-        if view.minimumWidth() != want:
+        # 弹层可见时任何宽度改动都可能让它重定位, 一律跳过
+        if not combo.popup_visible() and view.minimumWidth() != want:
             view.setMinimumWidth(want)
 
 
@@ -361,6 +254,10 @@ def bind_robot_ip(window, device):
     window._robot_device = device
     nav = window.nav
     def _toggle_robot(*_):
+        # 连接中点击 = 立即中断本次连接(用户 2026-12-11: 只有断开要随时响应)
+        if getattr(device, "connecting", False):
+            device.disconnect_device()
+            return
         if getattr(device, "connected", False):
             device.disconnect_device()
         else:
@@ -378,9 +275,17 @@ def bind_robot_ip(window, device):
     def _sync_btns(*_):
         connecting = bool(getattr(device, "connecting", False))
         connected = bool(getattr(device, "connected", False))
-        nav.robot_connect_btn.setText(
-            "连接中…" if connecting else ("断开" if connected else "连接"))
-        nav.robot_connect_btn.setEnabled(not connecting)
+        disconnecting = bool(getattr(device, "_disconnecting", False))
+        if connecting:
+            # 连接中只留「断开」可点, IP 框和扫描置灰(用户 2026-12-11)
+            nav.robot_connect_btn.setText("断开")
+        elif disconnecting:
+            nav.robot_connect_btn.setText("断开中…")
+        else:
+            nav.robot_connect_btn.setText("断开" if connected else "连接")
+        nav.robot_connect_btn.setEnabled(not disconnecting)
+        nav.robot_ip_combo.setEnabled(not (connecting or disconnecting))
+        nav.robot_scan_btn.setEnabled(not (connecting or disconnecting))
         nav.fit_robot_combo()
     device.connectionChanged.connect(_sync_btns)
     device.connectingChanged.connect(_sync_btns)
@@ -395,10 +300,13 @@ def bind_robot_ip(window, device):
         lambda ok, ip, msg: window._set_status(
             f"扫地机已连接: {ip}" if ok else
             f"扫地机连接失败: {ip}" + (f"（{msg}）" if msg else "")))
-    refresh_robot_ips(window, device)
-    # 默认自动连接：启动/页面就绪后直接连上次 IP，不需要再点一次
+    # 启动时先不自动连: 等自动扫描出设备列表后再连(否则连接中扫描按钮置灰)
+    refresh_robot_ips(window, device, auto=False)
+    # ★ 打开工具就自动扫描一次 IP(用户 2026-12-11): 先扫(~1 秒内出结果),
+    #   再自动连上次 IP, 避免连接期间扫描按钮被置灰看着像"扫不出来"
     if not os.environ.get("PYTEST_CURRENT_TEST"):
-        QTimer.singleShot(900, lambda: auto_connect_robot(window, device))
+        QTimer.singleShot(600, lambda: device.auto_scan(0))
+        QTimer.singleShot(2200, lambda: auto_connect_robot(window, device))
 
 
 def _combo_ips(window):
@@ -475,6 +383,17 @@ def refresh_robot_ips(window, device, auto=True):
     "连接失败" 后又出现 "正在连接")。
     """
     combo = window.robot_ip_combo
+    # ★ 下拉正打开时刷新会 clear/重建列表, popup 会被重定位到左上角闪一下;
+    #   延后到关闭后再刷新(用户 2026-12-11); 兼容测试里的普通 QComboBox
+    popup_open = getattr(combo, "popup_visible", None)
+    if popup_open is not None and popup_open():
+        def _deferred():
+            try:
+                refresh_robot_ips(window, device, auto=auto)
+            except RuntimeError:
+                pass        # 窗口/控件已销毁(关窗途中), 不再刷新
+        QTimer.singleShot(150, _deferred)
+        return
     current = device.connected_ip or combo.currentData()
     if not current:
         text = combo.currentText().strip()
@@ -529,6 +448,11 @@ def refresh_robot_ips(window, device, auto=True):
 
 
 def select_robot_ip(window, device, warn=True):
+    # 连接完成前不允许切换 IP(IP 框已置灰, 这里再兜一层)
+    if getattr(device, "connecting", False) or getattr(
+            device, "_disconnecting", False):
+        window._set_status("正在连接/断开，请稍候或点「断开」")
+        return
     combo = window.robot_ip_combo
     text = combo.currentText().strip()
     idx = combo.currentIndex()
@@ -561,8 +485,9 @@ def select_robot_ip(window, device, warn=True):
         # 后台连接：已连着就提示已连接，否则先提示"正在连接"，结果由 connect_finished 更新
         window._set_status(
             f"扫地机已连接: {ip}" if device.connected
-            else f"正在连接扫地机: {ip}")
-    elif warn and not (device.connecting or getattr(device, "_disconnecting", False)):
+            else f"正在切换到扫地机: {ip}")
+    elif warn and not (device.connecting or getattr(device, "_disconnecting", False)
+                       or getattr(device, "_pending_connect_ip", "")):
         QMessageBox.warning(window, "连接扫地机失败",
                             f"无法连接 {ip}。请检查 IP 和网络后重试。")
 
@@ -609,6 +534,10 @@ def install_pages(window, test_page):
         page = stack.widget(idx)
         if page is not None and page.layout() is not None:
             page.layout().activate()
+        # 切回「灯显语音测试」时回到顶部, 保证标题/输入区置顶可见(大屏列表长,
+        # 之前保留滚动位置时标题会被滚出视野)
+        if name == "fault" and isinstance(fault_page, QScrollArea):
+            fault_page.verticalScrollBar().setValue(0)
 
     nav.btn_test.clicked.connect(lambda: show("test"))
     nav.btn_device.clicked.connect(lambda: show("device"))

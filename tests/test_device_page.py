@@ -43,6 +43,74 @@ def _row_for(page, path):
     raise AssertionError(f"表格里没有 {path}")
 
 
+def test_scan_enriches_missing_sn_and_model(qapp, monkeypatch):
+    """★ 广播响应缺 SN/型号的设备, 扫描后要再用 SDK 补读, 不能只显示 IP
+    (用户 2026-12-11)。"""
+    from gui.device_page import ScanThread
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def connect(self, ip, **k):
+            return True
+
+        def read(self, paths):
+            return {"/System/CustomSN": "SNX",
+                    "/System/FirmwareInfo": '{"Model": "CLA_ZY2L"}'}
+
+        def disconnect(self):
+            pass
+
+    monkeypatch.setattr("gui.device_page.AposClient", FakeClient)
+    t = ScanThread(timeout=1.0)
+    items = [{"ip": "1.2.3.4", "sn": "", "model": ""},
+             {"ip": "1.2.3.5", "sn": "S", "model": "M"}]
+    out = t._enrich_identity(items)
+    assert out[0]["sn"] == "SNX" and out[0]["model"] == "CLA_ZY2L"
+    assert out[1]["sn"] == "S" and out[1]["model"] == "M"
+
+
+def test_ctrl_c_works_on_param_and_device_log_tables(qapp, page):
+    """★ 设备日志/参数表都支持 Ctrl+C 复制(用户 2026-12-11)。
+
+    两个表在同一窗口各注册了一个 Ctrl+C, 默认 WindowShortcut 会互相冲突
+    (Qt 判歧义 → 两个都不触发); 现在限制为"焦点在本表才生效"。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QTableWidgetItem
+
+    # 快捷键只对"可见"的控件生效: 页面要先显示, 并切到设备日志页签
+    page.show()
+    page.tabs.setCurrentWidget(page.device_log_tab)
+    qapp.processEvents()
+    log = page.device_log_tab.table
+    log.setRowCount(1)
+    for col, val in enumerate(("10:00:01", "全局清扫", "开始全局清扫",
+                               "event_total_clean", "说明")):
+        log.setItem(0, col, QTableWidgetItem(val))
+    log.selectRow(0)
+    QApplication.clipboard().clear()
+    log.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(log, Qt.Key_C, Qt.ControlModifier)
+    qapp.processEvents()
+    assert "全局清扫" in QApplication.clipboard().text(), "设备日志 Ctrl+C 失效"
+
+    # 参数表同样能复制(切到参数页签、焦点在参数表)
+    page.tabs.setCurrentWidget(page.params_tab)
+    table = page.table
+    table.setRowCount(1)
+    table.setItem(0, 0, QTableWidgetItem("参数X"))
+    table.setCurrentCell(0, 0)
+    QApplication.clipboard().clear()
+    table.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(table, Qt.Key_C, Qt.ControlModifier)
+    qapp.processEvents()
+    assert "参数X" in QApplication.clipboard().text(), "参数表 Ctrl+C 失效"
+
+
 def test_device_table_shows_snapshot(page):
     page._apply_snapshot({
         "ok": {"/BatteryBattery/BatteryLevel": 80,
@@ -316,7 +384,7 @@ def test_robot_connect_dialog_lists_saved_devices(qapp, tmp_path):
         p.shutdown()
 
 
-def test_remembers_last_connected_ip(qapp, tmp_path):
+def test_remembers_last_connected_ip(qapp, tmp_path, monkeypatch):
     from gui.device_page import DevicePage
     st = QSettings(str(tmp_path / "last.ini"), QSettings.IniFormat)
     st.setValue("apos/devices", json.dumps([
@@ -327,6 +395,10 @@ def test_remembers_last_connected_ip(qapp, tmp_path):
     p = DevicePage(settings=st, sdk_dir=tmp_path / "apos")
     try:
         assert p._selected_ip() == "10.0.0.2"
+        # 测试环境默认不写(压测曾用 10.0.0.x 污染真实 last_ip)
+        p._remember_ip("10.0.0.1")
+        assert st.value("apos/last_ip") == "10.0.0.2"
+        monkeypatch.setattr("gui.device_page._is_pytest", lambda: False)
         p._remember_ip("10.0.0.1")
         assert st.value("apos/last_ip") == "10.0.0.1"
     finally:
@@ -522,7 +594,7 @@ def test_recharge_page_layout(qapp):
     try:
         assert p.table.rowCount() == 30      # 10 点位 × 左/前/右
         assert p.table.columnCount() == 9
-        assert p.open_report_btn.text() == "打开报告"
+        assert p.open_report_btn.text() == "打开测试报告目录"
         assert not hasattr(p, "demo_chk")    # 正式工具不再有演示数据开关
         assert p.timeout_spin.value() == 180   # 用户允许的回充时限默认 180s
         from gui.recharge_page import TIMEOUT_REASON
@@ -923,32 +995,77 @@ def test_connect_done_keeps_thread_until_it_finishes(page):
         page._connect_thread = None
 
 
-def test_connect_to_queues_new_ip_while_connecting(page):
-    """初始连接还没结束时切换 IP 不能丢: 先排队（用户 2026-11-16）。"""
+def test_connect_to_rejected_while_connecting(page):
+    """★ 连接完成前不允许切换 IP: 输入框/扫描/连接都置灰, 直接拒绝
+    (用户 2026-12-11)。"""
     page._connecting = True
     page._connect_ip = "192.168.10.63"
     try:
-        assert page.connect_to("192.168.10.70") is True
-        assert page._pending_connect_ip == "192.168.10.70"
-        # 正在连的正好是同一台: 不重复排队
+        assert page.connect_to("192.168.10.70") is False
+        assert page._pending_connect_ip == ""
         assert page.connect_to("192.168.10.63") is False
-        assert page._pending_connect_ip == "192.168.10.70"
+        assert page._pending_connect_ip == ""
     finally:
         page._connecting = False
+
+
+def test_connect_to_reports_queued_when_old_thread_tail_running(page):
+    """上一台连接已出结果、线程还在收尾时切换 IP: 排队也算发起成功,
+    不能返回 False 让导航弹「连接扫地机失败」(用户 2026-12-11)。"""
+
+    class TailThread:
+        def isRunning(self):
+            return True
+
+        def cancel(self):
+            pass
+
+    page._connect_thread = TailThread()
+    page._pending_connect_ip = ""
+    try:
+        page.device_combo.setEditText("10.0.0.9")
+        assert page.connect_to("10.0.0.9") is True
+        assert page._pending_connect_ip == "10.0.0.9"
+    finally:
+        page._connect_thread = None
         page._pending_connect_ip = ""
 
 
-def test_queued_ip_connects_after_previous_attempt(page, monkeypatch):
-    calls = []
-    monkeypatch.setattr(page, "connect_device", lambda: calls.append(1))
+def test_connect_busy_disables_inputs_but_keeps_disconnect(page):
+    """连接中: IP 框/扫描/连接置灰, 只有断开可点。"""
     page._connecting = True
-    page._connect_ip = "192.168.10.63"
-    assert page.connect_to("192.168.10.70") is True
-    page._connect_done(False, "192.168.10.63", {"error": "机器人未响应"})
-    assert calls == [1]
-    assert page._pending_connect_ip == ""
-    assert page.device_combo.currentText() == "192.168.10.70"
+    try:
+        page._sync_connect_btn()
+        assert not page.device_combo.isEnabled()
+        assert not page.scan_btn.isEnabled()
+        assert not page.connect_btn.isEnabled()
+        assert page.disconnect_btn.isEnabled(), "连接中必须能立即断开"
+        assert page.connect_btn.text() == "连接中…"
+    finally:
+        page._connecting = False
+        page._sync_connect_btn()
+    assert page.device_combo.isEnabled()
+    assert page.scan_btn.isEnabled()
+    assert page.connect_btn.isEnabled()
 
+
+
+def test_disconnect_while_connecting_aborts_immediately(page):
+    """★ 连接中也能立即断开: 取消连接、清状态、忽略随后到达的连接结果
+    (用户 2026-12-11)。"""
+    seen = []
+    page.connect_finished.connect(lambda ok, ip, msg: seen.append((ok, ip)))
+    page._connecting = True
+    page._connect_ip = "10.0.0.1"
+    page._service = None
+    page.disconnect_device()
+    assert page._connecting is False
+    assert page._pending_connect_ip == ""
+    assert page.connect_btn.isEnabled()
+    # 后台连接线程随后返回结果: 应被忽略, 不再提示连接成功/失败
+    page._connect_done(False, "10.0.0.1", {"error": "机器人未响应"})
+    assert seen == [], "已断开后不能再提示这次连接的结果"
+    assert page._ignore_connect_result is False
 
 
 def test_connected_clears_stale_fault_status(page):
@@ -981,7 +1098,8 @@ def test_shutdown_cancels_connect_thread(page):
 
     page._connect_thread = FakeThread()
     page.shutdown()
-    assert calls.get("cancel") is True and calls.get("wait") == 60000
+    # 连接线程现在最多等 1.5 秒, 之后脱管(关窗不再卡几十秒)
+    assert calls.get("cancel") is True and calls.get("wait") == 1500
 
 
 def test_shutdown_cancels_running_scan(page):
@@ -1004,7 +1122,8 @@ def test_shutdown_cancels_running_scan(page):
 
     page._scan_thread = FakeThread()
     page.shutdown()
-    assert calls.get("cancel") is True and calls.get("wait") == 5000
+    # 扫描线程最多等 1.5 秒, 之后脱管
+    assert calls.get("cancel") is True and calls.get("wait") == 1500
 
 
 def test_catalog_param_names_are_chinese():
@@ -2362,11 +2481,19 @@ def test_multi_event_voice_has_event_dropdown_and_learns(page, tmp_path):
     assert combo is not None
     from PySide6.QtCore import Qt as _Qt
     assert combo.contextMenuPolicy() == _Qt.CustomContextMenu
+    # 事件框现在是"可搜索输入框": 候选 = 全部事件 + 本行 PRD 自带选项(首次聚焦装载)
+    combo._ensure_loaded()
+    assert combo.currentData() == "error_fan_stuck"
     items = {combo.itemText(i) for i in range(combo.count())}
-    assert items == {"error_fan_stuck", "error_kit_fan_err"}
+    assert {"error_fan_stuck", "error_kit_fan_err"} <= items
+    # 点箭头展开的下拉只列本行候选, 不再把所有事件一次列出来
+    combo._filter_view_rows()
+    shown = {combo.itemText(r) for r in range(combo.count())
+             if not combo.view().isRowHidden(r)}
+    assert shown == {"error_fan_stuck", "error_kit_fan_err"}
     table = page.fault_prd_table
     table.item(0, 7).setText("备注X")
-    combo.setCurrentIndex(combo.findText("error_kit_fan_err"))
+    combo.setCurrentIndex(combo.findData("error_kit_fan_err"))
     row = page._prd_rows[0]
     assert row["event"] == "error_kit_fan_err"
     # 切换事件只跟随 AP 中文名; 故障码/灯显/类型/备注都保持原值(用户 2026-11-13)
@@ -3050,10 +3177,79 @@ def test_switching_event_updates_chinese_name(page):
                            "name": "风机开路或短路"}]}]
     page._fill_prd_table()
     combo = page._event_combo_at(0)
+    combo._ensure_loaded()      # 候选是首次聚焦/装载时才填
     combo.setCurrentIndex(combo.findData("error_kit_fan_err"))
     assert page._prd_rows[0]["event"] == "error_kit_fan_err"
     assert page._prd_rows[0]["name"] == "风机开路或短路"
     assert page.fault_prd_table.item(0, 1).text() == "风机开路或短路"
+
+
+def test_reselecting_same_event_keeps_prd_chinese_name(page):
+    """★ 点开事件下拉/再选同一个事件, 不能把 PRD 中文名改成 AP 配置名
+    (原来「…事件」末尾两个字会消失, 用户 2026-12-11)。"""
+    page._fault_expect = {"shutdown": {"name": "关机"}}
+    page._prd_rows = [{
+        "qid": "Q002", "event": "shutdown", "name": "关机事件",
+        "kind": "通用", "voice": "002", "fault_code": "", "note": ""}]
+    page._fill_prd_table()
+    combo = page._event_combo_at(0)
+    combo._ensure_loaded(select_current=False)   # 点开下拉时的装载路径
+    assert combo.currentData() == "shutdown", "文字仍是原事件时应选中原值"
+    combo.setCurrentIndex(combo.findData("shutdown"))   # 再点同一个事件
+    assert page._prd_rows[0]["name"] == "关机事件"
+    assert page.fault_prd_table.item(0, 1).text() == "关机事件"
+
+
+def test_matched_row_event_input_supports_keyword_search(page):
+    """★ 已匹配事件的行也要能输入中英文关键字搜索候选(用户 2026-12-11):
+    输入中文名回车后, 输入框归一成英文事件名, 中文名显示在「中文名」列。"""
+    page._fault_expect = {
+        "error_fan_stuck": {"name": "风机卡住"},
+        "error_drop": {"name": "地检异常"},
+    }
+    page._prd_rows = [{
+        "qid": "Q066", "event": "error_fan_stuck", "name": "风机卡住",
+        "kind": "故障", "voice": "066", "voice_text": "风机异常",
+        "fault_code": "", "note": ""}]
+    page._fill_prd_table()
+    combo = page._event_combo_at(0)
+    combo._ensure_loaded()
+    assert combo.currentData() == "error_fan_stuck"
+    # 单事件行的箭头下拉只显示当前事件(手动输入仍可搜索全部)
+    combo._filter_view_rows()
+    shown = [combo.itemText(r) for r in range(combo.count())
+             if not combo.view().isRowHidden(r)]
+    assert shown == ["error_fan_stuck"]
+    comp = combo.completer()
+    comp.setCompletionPrefix("地检")
+    assert comp.completionCount() == 1, "中文关键字要能匹配候选"
+    comp.setCompletionPrefix("error_drop")
+    assert comp.completionCount() == 1, "英文关键字要能匹配候选"
+    # 只输入中文名回车: 输入框只留英文事件名, 中文名进表格列
+    combo.setCurrentIndex(-1)
+    combo.setEditText("地检异常")
+    page._on_event_search_picked(combo)
+    assert combo.currentText() == "error_drop"
+    assert page._prd_rows[0]["event"] == "error_drop"
+    assert page.fault_prd_table.item(0, 1).text() == "地检异常"
+
+    # ★ 已选中某事件后再手动输入另一个中文名: 以输入框文字为准, 不能被
+    #   currentData(旧事件)吞掉(用户 2026-12-11)
+    combo.setCurrentIndex(combo.findData("error_drop"))
+    combo.setEditText("风机卡住")
+    page._on_event_search_picked(combo)
+    assert page._prd_rows[0]["event"] == "error_fan_stuck"
+    assert combo.currentText() == "error_fan_stuck"
+
+    # ★ 还要能保留空事件: 有的语音本身没有对应事件(用户 2026-12-11)
+    combo.setCurrentIndex(-1)
+    combo.setEditText("")
+    page._on_event_search_picked(combo)
+    row = page._prd_rows[0]
+    assert row["event"] == ""
+    assert row["name"] == "未找到对应事件"
+    assert page.fault_prd_table.rowCount() == 1, "空事件行不能被删掉"
+    assert page.fault_prd_table.item(0, 1).text() == "未找到对应事件"
 
 
 def test_general_event_has_no_fault_code(page):
@@ -3239,6 +3435,7 @@ def test_prd_event_combo_tooltip_has_chinese_name(page):
     host = page.fault_prd_table.cellWidget(0, 0)
     combo = host.findChild(QComboBox)
     assert combo is not None
+    combo._ensure_loaded()      # 候选是首次聚焦/装载时才填
     tips = [str(combo.itemData(k, Qt.ToolTipRole)) or ""
             for k in range(combo.count())]
     assert all("（" in t for t in tips), tips
@@ -3544,11 +3741,11 @@ def test_prd_event_column_is_centered(page):
                            {"event": "dust_box_water_box_in"}]},
     ]
     page._fill_prd_table()
-    table = page.fault_prd_table
-    assert table.item(0, 0).textAlignment() == _Qt.AlignCenter
-    combo = page._event_combo_at(1)
-    assert combo is not None
-    assert combo.lineEdit().alignment() == _Qt.AlignCenter
+    # 所有事件单元格都是可搜索输入框, 文字居中显示
+    for row in (0, 1):
+        combo = page._event_combo_at(row)
+        assert combo is not None
+        assert combo.lineEdit().alignment() == _Qt.AlignCenter
 
 
 def test_prd_search_filters_and_jumps_to_matching_event(page):
@@ -4250,6 +4447,17 @@ def test_device_page_has_device_log_tab(page):
     for name in ("清扫面积", "清扫时间", "SLAM地图面积"):
         assert name in names
     assert "/CleanTask/CleanTaskInfo" in catalog.all_param_paths()
+
+
+def test_fault_page_without_prd_uses_placeholder(page):
+    """没有解析事件时用占位区占住列表空间, 不能留一大片空白(用户 2026-12-11)."""
+    page._prd_rows = []
+    page._fill_prd_table()
+    assert page.fault_prd_table.isHidden()
+    assert not page.fault_prd_placeholder.isHidden()
+    lay = page._fault_layout
+    assert lay.stretch(lay.indexOf(page.fault_prd_placeholder)) == 1
+    assert lay.stretch(lay.indexOf(page.fault_prd_table)) == 0
 
 
 def test_fault_internal_result_labels_are_hidden(page):

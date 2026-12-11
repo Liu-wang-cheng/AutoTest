@@ -67,11 +67,11 @@ def main():
     env = os.environ.copy()
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["PYTEST_CURRENT_TEST"] = "1"      # 不自动连真机
-    env["AUTOTEST_SKIP_LOGIN"] = "1"      # 冒烟不弹人为登录窗
     env["AUTOTEST_DATA_DIR"] = app_dir
+    # 冒烟不弹人为登录窗: 打包版只认 --no-login 参数(环境变量已不再能绕过登录)
     # 启动器拉起 _internal\AutoTest.exe 后立即退出(为了 OTA 能改名),
     # 所以不能再用 launcher.pid 判活/收尾, 改用新增进程 PID。
-    subprocess.Popen([exe], cwd=app_dir, env=env,
+    subprocess.Popen([exe, "--no-login"], cwd=app_dir, env=env,
                      stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
     new_pids = set()

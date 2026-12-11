@@ -339,7 +339,9 @@ class MapSelectorDialog(QDialog):
         self._build()
         self._render()
         self._fit_window()
-        make_card_dialog(self)   # 无外框卡片风格
+        # 自带「取消/确定」且顶部有模式栏/清空按钮: 不要再叠右上角 X 或
+        # 右下角缩放手柄, 否则会压住按钮(用户 2026-12-11 反馈)
+        make_card_dialog(self, close=False, grip=False)
 
     # ── UI ──
     def _build(self):

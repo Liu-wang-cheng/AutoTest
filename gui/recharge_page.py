@@ -971,7 +971,7 @@ class RechargePage(QWidget):
         self.stop_btn.setEnabled(False)
         head.addWidget(self.start_btn)
         head.addWidget(self.stop_btn)
-        self.open_report_btn = QPushButton("打开报告")
+        self.open_report_btn = QPushButton("打开测试报告目录")
         self.open_report_btn.setObjectName("chipBtn")
         self.open_report_btn.setToolTip("打开回充测试报告目录")
         self.open_report_btn.clicked.connect(self._open_report)
@@ -1163,9 +1163,8 @@ class RechargePage(QWidget):
         """关窗前停止并等待回充 worker, 避免析构运行中的 QThread."""
         if self.worker is not None:
             self.worker.stop()
-            self.worker.wait(10000)
-            if self.worker is not None and self.worker.isRunning():
-                self.worker.wait()
+            from gui.qthread_safe import detach_running_thread
+            detach_running_thread(self.worker, 3000)
 
     def _on_state(self, s):
         kind = s.get("kind")

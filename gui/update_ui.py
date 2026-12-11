@@ -231,10 +231,12 @@ def update_message(parent, heading, body="", kind="info", buttons=None,
         QDialog { background: transparent; }
         QWidget#updateCard { background: #ffffff; border: 1px solid #e4e8ee;
                              border-radius: 10px; }
-        QPushButton#updateClose { background: transparent; border: none;
-                                  color: #94a3b8; font-size: 18px;
-                                  padding: 0; border-radius: 12px; }
+        QPushButton#updateClose { background: #eef2f7; border: none;
+                                  color: #475569; font-size: 17px;
+                                  font-weight: 600; padding: 0;
+                                  border-radius: 12px; }
         QPushButton#updateClose:hover { background: #fee2e2; color: #dc2626; }
+        QPushButton#updateClose:pressed { background: #fecaca; color: #b91c1c; }
         QLabel#updateTitle { color: #1e293b; font-size: 16px;
                              font-weight: 700; }
         QLabel#updateAccent { font-size: 20px; }

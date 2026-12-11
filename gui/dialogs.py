@@ -7,14 +7,14 @@
 import os
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFormLayout,
-                                QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                                QListWidget, QListWidgetItem, QMenu,
-                                QPlainTextEdit, QPushButton,
-                                QScrollArea, QSpinBox, QTableWidget,
-                                QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox,
+                                QDialog, QFormLayout, QHBoxLayout, QHeaderView,
+                                QLabel, QLineEdit, QListWidget,
+                                QListWidgetItem, QMenu, QPlainTextEdit,
+                                QPushButton, QScrollArea, QSizePolicy,
+                                QSpinBox, QTableWidget, QVBoxLayout, QWidget)
 from gui.card_messagebox import QMessageBox
 from core import vision
 from core.logger import get_logger
@@ -63,6 +63,7 @@ class ImageViewDialog(QDialog):
         self._scroll.viewport().installEventFilter(self)
         self._drag_last = None       # 鼠标拖拽平移的上一位置
         self._scroll.viewport().setCursor(Qt.OpenHandCursor)
+        # 截图查看没有取消/关闭按钮, 保留卡片右上角 X
         make_card_dialog(self)   # 无外框卡片风格
 
     def showEvent(self, event):
@@ -71,7 +72,11 @@ class ImageViewDialog(QDialog):
         self._apply()
 
     def eventFilter(self, obj, event):
-        if obj is self._scroll.viewport():
+        # ★ 用 getattr: 对话框被回收时 Qt 还会给 viewport 发 Destroy 事件,
+        #   此时 Python 侧属性可能已被清掉 —— 原来直接 self._scroll 会抛
+        #   AttributeError, 从 eventFilter 冒出去会打断调用方(用户 2026-12-11)
+        scroll = getattr(self, "_scroll", None)
+        if scroll is not None and obj is scroll.viewport():
             t = event.type()
             if t == QEvent.Wheel:
                 delta = event.angleDelta().y()
@@ -82,20 +87,20 @@ class ImageViewDialog(QDialog):
                 return True        # 吃掉滚轮:滚动条不再响应
             if t == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 self._drag_last = mouse_xy(event)     # Qt6 写法, 见 gui.widgets.mouse_xy
-                self._scroll.viewport().setCursor(Qt.ClosedHandCursor)
+                scroll.viewport().setCursor(Qt.ClosedHandCursor)
                 return True
             if t == QEvent.MouseMove and self._drag_last is not None:
                 d = mouse_xy(event) - self._drag_last
                 self._drag_last = mouse_xy(event)
                 # 拖拽平移:内容跟随鼠标(滚动条反向滚动)
-                self._scroll.horizontalScrollBar().setValue(
-                    self._scroll.horizontalScrollBar().value() - d.x())
-                self._scroll.verticalScrollBar().setValue(
-                    self._scroll.verticalScrollBar().value() - d.y())
+                scroll.horizontalScrollBar().setValue(
+                    scroll.horizontalScrollBar().value() - d.x())
+                scroll.verticalScrollBar().setValue(
+                    scroll.verticalScrollBar().value() - d.y())
                 return True
             if t == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
                 self._drag_last = None
-                self._scroll.viewport().setCursor(Qt.OpenHandCursor)
+                scroll.viewport().setCursor(Qt.OpenHandCursor)
                 return True
         return super().eventFilter(obj, event)
 
@@ -226,7 +231,7 @@ class StatusWordsDialog(QDialog):
         ok.clicked.connect(self._save)
         btns.addWidget(ok)
         lay.addLayout(btns)
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def _restore_defaults(self):
         from core.session import (DEFAULT_FAULT_WORDS, DEFAULT_IDLE_WORDS,
@@ -277,7 +282,11 @@ class PreconditionEditDialog(QDialog):
         self.setStyleSheet(STYLESHEET)
         v = QVBoxLayout(self)
 
-        v.addWidget(QLabel("类型"))
+        # 标签高度固定: 否则对话框拉高时 QVBoxLayout 会把多余空间分给 QLabel,
+        # 「类型」两字悬在一大片空白中间(用户 2026-12-11 反馈布局不美观)
+        type_label = QLabel("类型")
+        type_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        v.addWidget(type_label)
         self.type_combo = NoWheelComboBox()
         for t, spec in self._types.items():
             self.type_combo.addItem(spec["label"], t)
@@ -290,6 +299,7 @@ class PreconditionEditDialog(QDialog):
         self.form.setRowWrapPolicy(QFormLayout.DontWrapRows)
         v.addWidget(self.form_host)
         self._edits = {}
+        v.addStretch(1)      # 非「自定义步骤」时: 多余高度留到底部按钮上方
 
         btns = QHBoxLayout()
         cancel = QPushButton("取消")
@@ -317,7 +327,7 @@ class PreconditionEditDialog(QDialog):
                 self.type_combo.setCurrentIndex(k)
         self.type_combo.currentIndexChanged.connect(self._build_form)
         self._build_form()
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def done(self, result):
         # ★ 关闭方式留痕(同 PreconditionsDialog.done): 追"编辑窗自己关闭"的来源
@@ -325,9 +335,24 @@ class PreconditionEditDialog(QDialog):
         super().done(result)
 
     def _fit_dialog_size(self):
-        """按内容调整对话框大小: 步骤编辑需要更大的编辑区(用户实测: 卡片被压)"""
+        """按内容调整对话框大小: 步骤编辑可以大一点, 但不能大得吓人.
+
+        ★ 用户 2026-12-11: 切到「自定义步骤」窗口突然变得很大。原来固定
+          760x660, 现在收成 680x560, 并按当前屏幕可用区域收口 + 居中,
+          避免在小屏/远程桌面上撑出屏幕。
+        """
         big = self.type_combo.currentData() == "steps"
-        self.resize(760 if big else 520, 660 if big else 420)
+        scr = self.screen() or QApplication.primaryScreen()
+        avail = scr.availableGeometry() if scr is not None else None
+        w, h = (680, 560) if big else (520, 420)
+        if avail is not None:
+            w = min(w, max(320, avail.width() - 80))
+            h = min(h, max(280, avail.height() - 80))
+        self.resize(w, h)
+        if avail is not None:
+            geo = self.frameGeometry()
+            geo.moveCenter(avail.center())
+            self.move(geo.topLeft())
 
     def accept(self):
         """校验后关闭: 名称必填 / 步骤 YAML 必须能解析"""
@@ -378,6 +403,8 @@ class PreconditionEditDialog(QDialog):
                 steps = (self._item or {}).get("steps") or []
                 e = _StepsEditor(steps, app_group=self._app_group)
                 e.setMinimumHeight(260)
+                # 步骤编辑区吃掉多余高度: 否则内容全挤在上面, 底部按钮离得很远
+                e.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
                 self.form.addRow(prm["label"], e)
                 self._edits[prm["key"]] = (e, prm)
                 continue
@@ -387,7 +414,27 @@ class PreconditionEditDialog(QDialog):
                 e.setPlaceholderText(prm["hint"])
             self.form.addRow(prm["label"], e)
             self._edits[prm["key"]] = (e, prm)
+        self._sync_root_stretch()
         self._fit_dialog_size()      # 步骤编辑需要更大的编辑区(卡片不被压)
+
+    def _sync_root_stretch(self):
+        """「自定义步骤」时让表单区吃掉多余高度, 其余类型保持顶部对齐.
+
+        否则步骤编辑区只占最小高度, 多出来的空间全堆在底部按钮上方,
+        按钮离内容很远(用户 2026-12-11)。
+        ★ 不能缓存构造时的根布局: make_card_dialog 会把控件搬进卡片内的新
+          布局, 旧布局引用就失效了 —— 每次现取 form_host 所在的布局。
+        """
+        lay = self.form_host.parentWidget().layout()
+        if lay is None:
+            return
+        i = lay.indexOf(self.form_host)
+        if i < 0:
+            return
+        big = self.type_combo.currentData() == "steps"
+        lay.setStretch(i, 1 if big else 0)
+        if i + 1 < lay.count():
+            lay.setStretch(i + 1, 0 if big else 1)
 
     def values(self):
         t = self.type_combo.currentData()
@@ -469,7 +516,7 @@ class PreconditionsDialog(QDialog):
         row.addWidget(ok)
         v.addLayout(row)
         self._render()
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def done(self, result):
         # ★ 关闭方式留痕(用户 2026-11-03 反馈"取消勾选一项界面自动关闭"):
@@ -517,10 +564,12 @@ class PreconditionsDialog(QDialog):
                 oh.addWidget(b)
             self.table.setCellWidget(i, 1, order)
             eb = QPushButton("编辑")
+            eb.setObjectName("tableActionBtn")   # 紧凑内边距(单元格只有 60px)
             eb.setAutoDefault(False)      # ★ 否则回车/焦点变化会误触发
             eb.clicked.connect(lambda _=False, k=i: self._edit(k))
             self.table.setCellWidget(i, 2, eb)
             db = QPushButton("删除")
+            db.setObjectName("tableActionBtn")
             db.setAutoDefault(False)
             db.clicked.connect(lambda _=False, k=i: self._del(k))
             self.table.setCellWidget(i, 3, db)
@@ -627,7 +676,7 @@ class NewCaseDialog(QDialog):
         btns.addWidget(ok)
         v.addLayout(btns)
         self.name_edit.setFocus()
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def values(self):
         return (self.name_edit.text().strip(),
@@ -727,7 +776,7 @@ class BatteryMonitorDialog(QDialog):
         btns.addWidget(cancel)
         btns.addWidget(ok)
         v.addLayout(btns)
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def values(self):
         """(是否启用, 里程碑步长 %, 采样间隔 秒, 开始步骤 dict 或 None)"""
@@ -760,6 +809,9 @@ class _CropView(QWidget):
         self.scale = scale        # 显示缩放(≤1)
         self.on_change = on_change
         self._drag = None         # 拖动起点(框内偏移)
+        # ★ 整屏图只转一次 QImage: 原来 paintEvent 里每帧都跑 cvtColor+copy,
+        #   拖动裁剪框时每次重绘都转一遍大图, 手感很卡(用户 2026-12-11)
+        self._qimage = _to_qimage(frame)
         self.setFixedSize(int(frame.shape[1] * scale), int(frame.shape[0] * scale))
         self.setMouseTracking(True)
         self.setCursor(Qt.CrossCursor)
@@ -817,7 +869,7 @@ class _CropView(QWidget):
         from PySide6.QtGui import QColor, QPainter, QPen
         p = QPainter(self)
         p.scale(self.scale, self.scale)
-        p.drawImage(0, 0, _to_qimage(self.frame))
+        p.drawImage(0, 0, self._qimage)
         x, y, w, h = self.box
         p.setPen(QPen(QColor(0, 220, 255), max(2, int(2 / self.scale))))
         p.drawRect(x, y, w - 1, h - 1)
@@ -951,8 +1003,14 @@ class TemplateCropDialog(QDialog):
         size = min(self.DEFAULT_SIZE, W, H)
         self._box = [W // 2 - size // 2, H // 2 - size // 2, size, size]
 
-        view_w = min(760, W)
-        view_h = min(880, H)
+        # ★ 视图大小要按屏幕收口: 原来固定最多 880 高, 在小屏/远程桌面上
+        #   整个弹窗比屏幕还高, 底部「保存模板/取消」根本看不到(用户 2026-12-11)
+        scr = QApplication.primaryScreen()
+        avail = scr.availableGeometry() if scr is not None else None
+        max_w = max(280, avail.width() - 380) if avail else 760   # 右侧面板约 300px
+        max_h = max(260, avail.height() - 160) if avail else 880  # 留标题/边距
+        view_w = min(760, max_w, W)
+        view_h = min(880, max_h, H)
         scale = min(view_w / W, view_h / H, 1.0)
 
         root = QHBoxLayout(self)
@@ -1005,8 +1063,14 @@ class TemplateCropDialog(QDialog):
         btns.addWidget(ok_btn)
         side.addLayout(btns)
 
+        # 校验结果的防抖定时器: 拖动/滚轮期间只在停手后算一次(见 _refresh)
+        self._validate_timer = QTimer(self)
+        self._validate_timer.setSingleShot(True)
+        self._validate_timer.setInterval(180)
+        self._validate_timer.timeout.connect(self._update_verdict)
+
         self._refresh()
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     # ── 状态同步 ──
     def _crop(self):
@@ -1033,7 +1097,12 @@ class TemplateCropDialog(QDialog):
         if pix.width() > 240 or pix.height() > 240:
             pix = pix.scaled(240, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.preview.setPixmap(pix)
-        txt, ok, _detail = validate_template(self._frame, crop)
+        # ★ 校验是整屏多尺度模板匹配, 拖动时每个鼠标事件都算一遍会明显卡顿
+        #   (用户 2026-12-11) —— 预览图立即更新, 校验等停手后再算
+        self._validate_timer.start()
+
+    def _update_verdict(self):
+        txt, ok, _detail = validate_template(self._frame, self._crop())
         self.verdict.setText(("✅ 校验通过\n" if ok else "⚠ 建议调整\n") + txt)
         self.verdict.setStyleSheet(
             "font-weight:600;color:%s;" % ("#2e9e4f" if ok else "#c9701a"))
@@ -1413,7 +1482,7 @@ class CaseOrderDialog(QDialog):
         v.addLayout(row)
         if self.listw.count():
             self.listw.setCurrentRow(0)
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def _move(self, delta):
         r = self.listw.currentRow()

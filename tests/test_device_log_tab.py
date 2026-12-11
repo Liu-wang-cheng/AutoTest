@@ -66,6 +66,29 @@ def test_records_status_change_and_fault_event(app):
     tab.timer.stop()
 
 
+def test_memory_cleaner_is_memory_not_cleaning(app):
+    """★ event_memory_cleaner 是内存信息, 不能因为名字带 clean 归到「清扫」
+    (用户 2026-12-11)。"""
+    from gui.device_log_tab import (CATEGORIES, _event_detail, event_category,
+                                    event_display_name)
+    assert event_category("event_memory_cleaner") == "内存"
+    assert "内存" in CATEGORIES
+    assert event_display_name("event_memory_cleaner", "") == "内存信息"
+    line = ("2026/12/11 08:55:23 1213/autopack_manage I/event_memory_cleaner: "
+            "Current memory free 18044KB, Memory cleaner 11980KB")
+    assert "剩余内存 18044KB" in _event_detail(line)
+    dev = FakeDevice([line])
+    tab = DeviceLogTab(device=dev)
+    tab.refresh()
+    rows = [(tab.table.item(r, 1).text(), tab.table.item(r, 2).text(),
+             tab.table.item(r, 3).text())
+            for r in range(tab.table.rowCount())]
+    assert ("内存", "内存信息", "event_memory_cleaner") in rows
+    assert not any(cat == "清扫" and "memory" in raw
+                   for cat, _n, raw in rows)
+    tab.timer.stop()
+
+
 def test_status_categories_and_filter(app):
     dev = FakeDevice()
     tab = DeviceLogTab(device=dev)
@@ -320,6 +343,36 @@ def test_long_detail_wraps_instead_of_single_clipped_line(app):
     assert tab.table.rowHeight(0) > single * 1.5, (
         f"说明太长但没有换行: 行高 {tab.table.rowHeight(0)}, 单行 {single}")
     assert "firmware_upgrade_fail" in _text(tab, 0, 4)
+    tab.timer.stop()
+
+
+def test_config_flag_is_not_fault_event(app):
+    """配置项里带 failed 的字段名不能被当成故障事件(用户 2026-12-11 实测)."""
+    from gui.device_log_tab import event_ids_in_line
+    line = ("12-11 14:30:0.638/SW D/go_back_station_new_structure.cpp:580 "
+            "GO_BACK_STA base_station_max_dis_: 60, dust_collector_bit_: 7, "
+            "is_stop_recharge_when_relocate_failed_: 1")
+    assert event_ids_in_line(line) == []
+    # JSON 字段 error_code 不是事件
+    assert event_ids_in_line('12-11 14:30:5 debug "error_code" : 65,') == []
+    # 状态行不算触发事件(由状态记录单独处理)
+    assert event_ids_in_line(
+        "12-11 14:30:1/debug_proxy I/work_status_charging: { log : x }") == []
+    assert "back_charger_fail" in event_ids_in_line(
+        "12-11 14:30:1/debug_proxy I/back_charger_fail: {}")
+
+
+def test_copy_multiple_selected_rows(app):
+    """设备日志支持按行多选后一次复制多行(用户 2026-12-11)."""
+    from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
+    tab = DeviceLogTab()
+    tab._add_row("充电", "充电中", "work_status_charging", "")
+    tab._add_row("充电", "满电状态", "work_status_full_charging", "")
+    tab.table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 1, 4), True)
+    tab._copy_current_row()
+    text = QApplication.clipboard().text()
+    assert "\n" in text and "work_status_charging" in text
+    assert "work_status_full_charging" in text
     tab.timer.stop()
 
 

@@ -584,14 +584,39 @@ def fetch_map_isolated(ip, peer=None, stream=None, ttl=LAST_MAP_TTL):
         token_after = _map_token(use) if use is not None else None
         _LAST_MAP.update(ip=ip, ts=time.time(), data=data,
                          token=token_after)
+        # 读取期间有人请求过失效(重连等): 这份数据可能已过时, 直接清掉缓存
+        if ip in _PENDING_INVALIDATE or "" in _PENDING_INVALIDATE:
+            _PENDING_INVALIDATE.discard(ip)
+            _PENDING_INVALIDATE.discard("")
+            _invalidate_locked(ip)
         return data
 
 
+#: 锁被地图读取占用时登记"待失效"的 IP(读取结束后再清缓存)
+_PENDING_INVALIDATE = set()
+
+
+def _invalidate_locked(ip):
+    if ip == "" or _LAST_MAP["ip"] == ip:
+        _LAST_MAP.update(ip="", ts=0.0, data=None, token=None)
+
+
 def invalidate_shared_map(ip=None):
-    """地图可能变了(重连/测试结束)时清掉跨页面缓存。"""
-    with _MAP_IO_LOCK:
-        if ip is None or _LAST_MAP["ip"] == str(ip or "").strip():
-            _LAST_MAP.update(ip="", ts=0.0, data=None, token=None)
+    """地图可能变了(重连/测试结束)时清掉跨页面缓存。
+
+    ★ 必须非阻塞(用户 2026-12-11 切 IP 卡死): 地图读取会在锁里做 SSH/APOS
+      读, 最长可达几十秒; 连接成功回调在 UI 线程调到这里, 以前直接
+      `with _MAP_IO_LOCK` —— 锁被占时界面就"无响应"。现在锁忙只登记,
+      地图读完后再应用(见 _MAP_IO_LOCK 持有处)。
+    """
+    ip = str(ip or "").strip()
+    if not _MAP_IO_LOCK.acquire(blocking=False):
+        _PENDING_INVALIDATE.add(ip)
+        return
+    try:
+        _invalidate_locked(ip)
+    finally:
+        _MAP_IO_LOCK.release()
 
 
 def fetch_map(ip, timeout=8.0, attempts=2, stream=None):

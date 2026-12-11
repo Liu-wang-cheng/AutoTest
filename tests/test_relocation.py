@@ -435,7 +435,7 @@ def test_relocation_page_shows_map_and_markers(qapp):
     assert page.count_spin.value() == 30          # 点位数可编辑, 默认 30
     assert page.count_spin.suffix() == ""         # 单位不再塞进输入框
     assert page.start_btn.text() == "开始测试"
-    assert page.report_btn.text() == "打开报告目录"
+    assert page.report_btn.text() == "打开测试报告目录"
     assert page._report_dir().endswith("重定位测试报告")
     data = parse_map_files(
         bytes([127] * 12), json.dumps(META).encode(), b"")

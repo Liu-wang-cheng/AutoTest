@@ -34,7 +34,7 @@ from gui.card_messagebox import QMessageBox
 from core.apos import (ai_prd, catalog, embedding, faults,
                        hs4_config, prd_memory, scanner, seed_review,
                        sdk as sdk_mod, voice_package)
-from core.apos.client import AposClient, AposError
+from core.apos.client import AposClient
 from core.apos.mcu import McuStream
 from core.apos.service import ParamService
 from core.apos.stream import UploadStream
@@ -45,7 +45,7 @@ from gui.curve_view import CurveView
 from gui.device_log_tab import DeviceLogTab
 from gui.sdk_setup import ensure_sdk
 from gui.widgets import (EnableButton, FlowLayout, NoWheelComboBox,
-                         WrappedCombo)
+                         RobotIpCombo, WrappedCombo)
 
 log = get_logger()
 
@@ -232,46 +232,92 @@ class _AiPrdWorker(QThread):
         for i in range(0, len(events), n):
             yield events[i:i + n]
 
-    def _parse(self, events):
-        return ai_prd.parse_prd(
-            self._path, events,
+    def _parse(self, events, text):
+        return ai_prd.parse_text(
+            text, events,
             self._cfg["base_url"], self._cfg["api_key"],
             self._cfg["model"], self._led,
-            max_chars=self._cfg.get("max_chars", ai_prd.MAX_PRD_CHARS),
             max_tokens=self._cfg.get("max_tokens",
                                      ai_prd.DEFAULT_MAX_TOKENS),
             voice_catalog=self._catalog)
 
+    def _verify_sheets(self):
+        """让 AI 核对本地识别的语音工作表(多语言/随便命名时更可靠)。
+
+        只发每页前几行摘要, 一次小请求; AI 失败/返回空时回退本地规则。
+        """
+        if not str(self._path).lower().endswith((".xlsx", ".xlsm")):
+            return None
+        try:
+            previews = ai_prd.sheet_previews(self._path)
+            if len(previews) <= 1:
+                return None        # 只有一个工作表, 没有可选的
+            local = ai_prd.local_voice_sheet_titles(self._path)
+            self.progress.emit("AI 正在核对语音相关工作表…")
+
+            def call(prompt):
+                return ai_prd.call_relay(
+                    self._cfg["base_url"], self._cfg["api_key"],
+                    self._cfg["model"],
+                    [{"role": "user", "content": prompt}],
+                    timeout=120, max_tokens=1024)
+
+            titles = ai_prd.verify_voice_sheets(previews, local, call)
+            if titles:
+                log.info(f"[PRD] AI 核对语音页: {titles}")
+            else:
+                log.info("[PRD] AI 未给出语音页, 按本地识别结果")
+            return titles
+        except Exception as e:
+            log.info(f"[PRD] AI 核对语音页失败(用本地规则): {e}")
+            return None
+
     def run(self):
         try:
+            max_chars = int(self._cfg.get("max_chars",
+                                          ai_prd.MAX_PRD_CHARS))
+            only_sheets = self._verify_sheets()
+            # ★ PRD 只读一次: 以前每个事件批次都会重新解析整本 xlsx/docx,
+            #   大 PRD 时反复加载工作簿, 内存和耗时都成倍放大(用户 2026-12-11)
+            text = ai_prd.extract_text(
+                self._path, max_chars=ai_prd.text_total_chars(max_chars),
+                sheets=only_sheets)
+            segments = ai_prd.split_text_chunks(text, max_chars) or [""]
             parts = list(self.chunks(self._events))
-            merged = {}
             errors = []
-            for i, chunk in enumerate(parts, 1):
-                self.progress.emit(
-                    f"AI 解析第 {i}/{len(parts)} 批"
-                    f"（{len(chunk)} 个候选事件）…")
-                items = None
-                last = None
-                for _attempt in (1, 2):      # 模型偶尔输出坏 JSON, 重试一次
-                    try:
-                        items = self._parse(chunk)
-                        break
-                    except Exception as e:
-                        last = e
-                if items is None:
-                    errors.append(str(last))
-                    continue
-                for it in items:
-                    merged.setdefault(it.get("event"), it)
+            items = []
+            total = max(1, len(parts) * len(segments))
+            n = 0
+            for _i, chunk in enumerate(parts, 1):
+                for j, seg in enumerate(segments, 1):
+                    n += 1
+                    self.progress.emit(
+                        f"AI 解析第 {n}/{total} 批"
+                        f"（{len(chunk)} 个候选事件"
+                        + (f" · PRD 段 {j}/{len(segments)}"
+                           if len(segments) > 1 else "")
+                        + "）…")
+                    got = None
+                    last = None
+                    for _attempt in (1, 2):  # 模型偶尔输出坏 JSON, 重试一次
+                        try:
+                            got = self._parse(chunk, seg)
+                            break
+                        except Exception as e:
+                            last = e
+                    if got is None:
+                        errors.append(str(last))
+                        continue
+                    items.extend(got)
+            merged = ai_prd.merge_parsed_items(items)
             if not merged:
                 raise RuntimeError(errors[0] if errors else "AI 未返回结果")
             if errors:
                 self.warning.emit(
-                    f"AI 解析有 {len(errors)}/{len(parts)} 批失败（"
+                    f"AI 解析有 {len(errors)}/{total} 批失败（"
                     f"{errors[0][:160]}），其余批次结果已保留，"
                     "未覆盖的语音会显示为未找到")
-            self.done.emit(list(merged.values()))
+            self.done.emit(merged)
         except Exception as e:       # 网络/格式错误都反馈到界面
             self.failed.emit(str(e))
 
@@ -328,7 +374,9 @@ class ScanThread(QThread):
         items = []
         udp_error = ""
         try:
-            items = scanner.scan(timeout=self.timeout,
+            # 快速探测一次 8801(0.4s、并发)过滤休眠设备; 不重试, 刷新仍 < 2s
+            items = scanner.scan(timeout=self.timeout, verify=True,
+                                 verify_timeout=0.4,
                                  cancel_event=self.cancel_event,
                                  keep_ips=self.keep_ips)
         except Exception as e:
@@ -344,12 +392,64 @@ class ScanThread(QThread):
             # 正常环境不额外扫网段，避免启动时和自动连接抢机器人。
             if not items:
                 items = self._tcp_fallback(items)
+            # ★ 补读型号/SN 放到界面收到列表之后异步做(_EnrichWorker):
+            #   放在这里会拖慢扫描出结果(用户 2026-12-11)
             self.finished.emit(items)
         except Exception as e:
             msg = f"{type(e).__name__}: {e}"
             if udp_error:
                 msg = f"UDP: {udp_error}; TCP 兜底: {msg}"
             self.failed.emit(msg)
+
+    def _enrich_identity(self, items):
+        """补全缺少 SN/型号的扫描结果。
+
+        ★ 有的固件/网络下 UDP 广播响应里 modle/sn 为空, 下拉里就只剩 IP
+          (用户 2026-12-11)。对这些设备用 SDK 读一次 CustomSN/FirmwareInfo;
+          读不到就保持原样(不能编造)。
+        """
+        todo = [it for it in (items or [])
+                if it.get("ip")
+                and (not str(it.get("sn") or "").strip()
+                     or not str(it.get("model") or "").strip())]
+        if not todo:
+            return items
+        client = None
+        for idx, it in enumerate(todo):
+            if self.cancel_event.is_set():
+                break
+            if idx >= 4:      # 补读只为显示, 设备多时不拖慢扫描收尾
+                break
+            ip = str(it.get("ip") or "")
+            try:
+                if client is None:
+                    client = AposClient()
+                if not client.connect(ip, retries=1, delay=0.1):
+                    continue
+                data = client.read(["/System/CustomSN",
+                                    "/System/FirmwareInfo"])
+                sn = str(data.get("/System/CustomSN") or "").strip()
+                fw = data.get("/System/FirmwareInfo")
+                if isinstance(fw, str):
+                    try:
+                        fw = json.loads(fw)
+                    except Exception:
+                        fw = {}
+                model = (str((fw or {}).get("Model") or "").strip()
+                         if isinstance(fw, dict) else "")
+                if sn and not str(it.get("sn") or "").strip():
+                    it["sn"] = sn
+                if model and not str(it.get("model") or "").strip():
+                    it["model"] = model
+            except Exception as e:
+                log.debug(f"[扫描] {ip} 补读 SN/型号失败: {e}")
+            finally:
+                if client is not None:
+                    try:
+                        client.disconnect()
+                    except Exception:
+                        pass
+        return items
 
     def _tcp_fallback(self, items):
         found = {it["ip"]: it for it in items}
@@ -395,6 +495,59 @@ class ScanThread(QThread):
         log.info(f"[扫描] TCP 兜底发现 {len(found)} 台")
         return sorted(found.values(),
                       key=lambda x: tuple(int(p) for p in x["ip"].split(".")))
+
+
+class _EnrichWorker(QThread):
+    """扫描结果里缺型号/SN 的设备, 后台用 SDK 补读(不阻塞列表显示)."""
+
+    done = Signal(list)
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        self._items = [dict(d) for d in (items or [])]
+        self._cancel = threading.Event()
+
+    def cancel(self):
+        """连接开始时取消补读, 避免两个 AposClient 同时操作同一 SDK。"""
+        self._cancel.set()
+
+    def run(self):
+        client = None
+        for idx, it in enumerate(self._items):
+            if idx >= 4 or self._cancel.is_set():
+                break
+            ip = str(it.get("ip") or "")
+            if not ip or (it.get("sn") and it.get("model")):
+                continue
+            try:
+                if client is None:
+                    client = AposClient()
+                if not client.connect(ip, retries=1, delay=0.1):
+                    continue
+                data = client.read(["/System/CustomSN",
+                                    "/System/FirmwareInfo"])
+                sn = str(data.get("/System/CustomSN") or "").strip()
+                fw = data.get("/System/FirmwareInfo")
+                if isinstance(fw, str):
+                    try:
+                        fw = json.loads(fw)
+                    except Exception:
+                        fw = {}
+                model = (str((fw or {}).get("Model") or "").strip()
+                         if isinstance(fw, dict) else "")
+                if sn and not it.get("sn"):
+                    it["sn"] = sn
+                if model and not it.get("model"):
+                    it["model"] = model
+            except Exception as e:
+                log.debug(f"[扫描] {ip} 补读 SN/型号失败: {e}")
+            finally:
+                if client is not None:
+                    try:
+                        client.disconnect()
+                    except Exception:
+                        pass
+        self.done.emit(self._items)
 
 
 def read_robot_info(service, version_retries=1, include_base_station=True):
@@ -453,11 +606,14 @@ class ConnectThread(QThread):
     done = Signal(bool, str, dict)      # (ok, ip, 基础信息：型号/SN/固件)
     info_ready = Signal(str, dict)      # 补充信息(基站版本)，连接完成后再补
 
-    def __init__(self, service, ip, parent=None):
+    def __init__(self, service, ip, parent=None, service_factory=None):
         super().__init__(parent)
         self.service = service
         self.ip = ip
         self._cancel = threading.Event()
+        # ★ 服务(SDK 句柄)在线程里创建: AposClient 要在 UI 线程加载 DLL,
+        #   切换 IP 时会短暂卡窗口(用户 2026-12-11 反馈无响应)
+        self.service_factory = service_factory
 
     def cancel(self):
         """尽快结束（UI 层已通知"连接完成"，余下的基站版本读取可以跳过）。"""
@@ -473,6 +629,16 @@ class ConnectThread(QThread):
             time.sleep(min(0.1, left))
 
     def run(self):
+        if self.service is None and self.service_factory is not None:
+            try:
+                self.service = self.service_factory()
+            except Exception as e:
+                self.done.emit(False, self.ip,
+                               {"error": f"SDK 不可用: {e}"})
+                return
+        if self.service is None:
+            self.done.emit(False, self.ip, {"error": "SDK 服务未创建"})
+            return
         t_start = time.perf_counter()
         try:
             ok = bool(self.service.connect(self.ip))
@@ -714,16 +880,35 @@ class _EventSearchCombo(WrappedCombo):
       每行都塞 300 个候选项会把建表拖慢好几秒; 这里空框先摆着, 用到才填。
     """
 
-    def __init__(self, loader, parent=None):
+    def __init__(self, loader, current="", current_name="", extra=None,
+                 view_events=None, parent=None):
         super().__init__(parent)
         self._loader = loader
+        # 本行 PRD 自带的候选事件(可能不在 AP 配置清单里, 必须一并列出)
+        self._extra = [(str(ev or ""), str(nm or ""))
+                       for ev, nm in (extra or [])]
+        # 「点箭头」展开的下拉只显示这些事件(本行候选); 手动输入关键字时
+        # 仍可搜索全部事件(用户 2026-12-11: 下拉不应一下列出所有事件)
+        self._view_events = {str(e) for e in (view_events or []) if str(e)}
         self._loaded = False
+        self._current = str(current or "")
+        self._current_name = str(current_name or "")
         self.setInsertPolicy(QComboBox.NoInsert)
         self.set_text_alignment(Qt.AlignCenter)
         le = self.lineEdit()
         if le is not None:
-            le.setPlaceholderText("输入中文搜索事件…")
+            # 允许留空: 有些语音本身就没有对应事件(用户 2026-12-11)
+            le.setPlaceholderText("可留空；输入中英文关键字搜索事件…")
             le.installEventFilter(self)
+            # ★ 不能只靠 FocusIn 触发候选装载: 可编辑 QComboBox 的输入框拿到
+            #   焦点时不一定发 FocusIn, 首次输入时候选为空 → 弹层出不来
+            #   (用户 2026-12-11)。键入第一个字符时补装载并立即弹出候选。
+            le.textEdited.connect(self._on_text_edited)
+        # 已有事件的行也要先显示原值(候选清单首次聚焦才装载)
+        if self._current:
+            self.setEditText(self._current)
+            self.setToolTip(f"{self._current}（{self._current_name}）"
+                            if self._current_name else self._current)
         comp = QCompleter(self.model(), self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setFilterMode(Qt.MatchContains)
@@ -736,26 +921,69 @@ class _EventSearchCombo(WrappedCombo):
         self.setCompleter(comp)
         self.view().setItemDelegate(_EventSearchDelegate(self.view()))
 
-    def _ensure_loaded(self):
+    def _tooltip_text(self):
+        """候选未装载时也要带中文名(否则 _sync_wrap 会把 tooltip 覆盖成纯英文)."""
+        tip = super()._tooltip_text()
+        text = self.currentText().strip()
+        if self._current_name and text == self._current and "（" not in tip:
+            return f"{text}（{self._current_name}）"
+        return tip
+
+    def _on_text_edited(self, text):
+        """用户键入时: 候选还没装载就补装载, 并按当前输入立即弹出候选."""
+        if not self._loaded:
+            self._ensure_loaded(select_current=False)
+        comp = self.completer()
+        if comp is not None:
+            comp.setCompletionPrefix(text)
+            comp.complete()
+
+    def _ensure_loaded(self, select_current=True):
         if self._loaded:
             return
         self._loaded = True
+        # 先记住输入框当前文字: addItem 会自动选中第一项而冲掉用户输入
+        le0 = self.lineEdit()
+        typed = le0.text() if le0 is not None else ""
         popup_w = 0
         self.blockSignals(True)
         try:
-            for ev, name in self._loader():
+            seen = set()
+
+            def _add(ev, name):
                 ev = str(ev or "").strip()
-                if not ev:
-                    continue
+                if not ev or ev in seen:
+                    return
+                seen.add(ev)
                 self.addItem(ev, ev)
                 i = self.count() - 1
                 self.setItemData(i, str(name or ev), _EVENT_NAME_ROLE)
                 self.setItemData(i, f"{name or ev} {ev}",
                                  _EVENT_SEARCH_ROLE)
                 self.setItemData(i, f"{ev}（{name or ev}）", Qt.ToolTipRole)
-            # ★ addItem 会自动选中第 0 项; 这里必须清掉, 否则空框一聚焦就
-            #   显示成第一个事件, 看起来像已经选中了(实际上用户没选)
-            self.setCurrentIndex(-1)
+
+            for ev, name in self._extra:
+                _add(ev, name)
+            for ev, name in self._loader():
+                _add(ev, name)
+            # 已有事件的行: 装载候选后选中原值; 空行保持 -1(不假装选中第一项)
+            # ★ 用户正在输入(文字已不是原事件)时不能选中/改回原值; 只是点开
+            #   下拉(FocusIn/箭头, 文字仍是原事件)则照常选中 —— 否则再选同一个
+            #   事件也会触发一次"编辑", 中文名被 AP 配置名覆盖, 末尾「事件」
+            #   两个字就消失了(用户 2026-12-11)
+            typed_now = le0.text() if le0 is not None else ""
+            idx = self.findData(self._current) if self._current else -1
+            if idx >= 0 and (select_current or typed_now in ("", self._current)):
+                self.setCurrentIndex(idx)
+            elif select_current:
+                self.setCurrentIndex(-1)
+                if self._current:
+                    self.setEditText(self._current)
+            else:
+                # addItem 自动选中第一项 → 清掉索引并恢复用户已输入的文字
+                self.setCurrentIndex(-1)
+                if le0 is not None and le0.text() != typed:
+                    le0.setText(typed)
             # 完整事件名可能很长: 弹层按最长候选撑宽, 避免显示不全
             fm = self.fontMetrics()
             popup_w = max(
@@ -771,17 +999,38 @@ class _EventSearchCombo(WrappedCombo):
         self._sync_wrap()
 
     def eventFilter(self, obj, ev):
-        if obj is self.lineEdit() and ev.type() == QEvent.FocusIn:
-            self._ensure_loaded()
+        if obj is self.lineEdit() and ev.type() in (QEvent.FocusIn,
+                                                    QEvent.MouseButtonPress):
+            self._ensure_loaded(select_current=False)
         return super().eventFilter(obj, ev)
 
     def mousePressEvent(self, ev):
-        self._ensure_loaded()
+        self._ensure_loaded(select_current=False)
         super().mousePressEvent(ev)
 
+    def _filter_view_rows(self):
+        """箭头下拉只列本行候选事件; 空集合(=未匹配行)时列全部候选."""
+        view = self.view()
+        model = self.model()
+        allowed = self._view_events
+        for row in range(model.rowCount()):
+            ev = str(model.index(row, self.modelColumn())
+                     .data(Qt.UserRole) or "")
+            view.setRowHidden(row, bool(allowed) and ev not in allowed)
+
     def showPopup(self):
-        self._ensure_loaded()
+        self._ensure_loaded(select_current=False)
+        self._filter_view_rows()
         super().showPopup()
+
+    def hidePopup(self):
+        super().hidePopup()
+        try:            # 关掉下拉后恢复全部行, 免得影响下次搜索/选中
+            view = self.view()
+            for row in range(self.model().rowCount()):
+                view.setRowHidden(row, False)
+        except RuntimeError:
+            pass
 
 
 class _WrapAnywhereDelegate(QStyledItemDelegate):
@@ -1012,7 +1261,8 @@ class DevicePage(QWidget):
         bar_host = QWidget()
         bar = FlowLayout(bar_host, margin=0, spacing=7)
         bar.addWidget(QLabel("扫地机IP"))
-        self.device_combo = NoWheelComboBox()
+        # 与导航条共用自绘 IP 下拉: 弹层 show 前定位, 不会闪到界面左边
+        self.device_combo = RobotIpCombo()
         self.device_combo.setEditable(True)
         self.device_combo.setMinimumContentsLength(16)
         self.device_combo.setMaximumWidth(560)
@@ -1142,7 +1392,10 @@ class DevicePage(QWidget):
         self.table.setTextElideMode(Qt.ElideNone)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._table_menu)
-        QShortcut(QKeySequence.Copy, self.table, self._copy_selection)
+        # ★ 限本表焦点: 同窗口的「设备日志」表也有 Ctrl+C, 默认 WindowShortcut
+        #   会产生歧义 → 两个快捷键都失效(用户 2026-12-11)
+        _sc = QShortcut(QKeySequence.Copy, self.table, self._copy_selection)
+        _sc.setContext(Qt.WidgetWithChildrenShortcut)
         # ★ 固定列宽(用户 2026-11-06): 参数名/单位/时间固定, 「当前值」占满剩余宽度。
         #   内容再长也只在单元格内换行, 列宽/窗口不会随数据变化。
         hdr = self.table.horizontalHeader()
@@ -1476,8 +1729,18 @@ class DevicePage(QWidget):
         # 页面显示/表格宽度变化时重算列宽, 保证故障码/备注不用横向拖动才能看到
         self.fault_prd_table.installEventFilter(self)
         self.fault_page.installEventFilter(self)
+        # 表格没内容时用占位区占住同一块空间: 否则隐藏表格的伸缩项会在
+        # 大屏上留出一大片空白, 看起来像"行距很大"(用户 2026-12-11)
+        self.fault_prd_placeholder = QLabel(
+            "PRD 解析结果列表\n解析 PRD 或连接设备加载事件后在这里显示")
+        self.fault_prd_placeholder.setAlignment(Qt.AlignCenter)
+        self.fault_prd_placeholder.setStyleSheet(
+            "color:#94a3b8;font-size:12px;background:transparent;")
+        v.addWidget(self.fault_prd_placeholder, 1)
         # 表格占满剩余高度(用户 2026-11-12)
         v.addWidget(self.fault_prd_table, 1)
+        self._fault_layout = v
+        self._sync_prd_placeholder()
         # 结果信息与日志一起放在最下方(用户 2026-11-12)
         # ★ 页面上只保留「测试结果」和「运行日志」两个显示区(用户 2026-12-10):
         #   状态/判定/实测值仍分别放在下面三个内部标签里(逻辑和测试都不动),
@@ -2116,6 +2379,8 @@ class DevicePage(QWidget):
         self._prd_audit_threads.add(worker)
         worker.finished.connect(
             lambda w=worker: self._prd_audit_threads.discard(w))
+        # 用完销毁: 每次解析都新建审核线程, 不销毁会累积(entries 全留着)
+        worker.finished.connect(worker.deleteLater)
         worker.done.connect(
             lambda result, rid=run_id: self._on_prd_learning_audited(
                 rid, result))
@@ -2325,66 +2590,28 @@ class DevicePage(QWidget):
             item = QTableWidgetItem(str(val))
             item.setToolTip(str(val))
             table.setItem(i, j, item)
-        opts = row.get("event_options") or []
-        if len(opts) > 1:
-            # 事件名太长时在单元格内换行(与中文名一致, 用户 2026-11-13)
-            ev_combo = WrappedCombo()
-            for opt in opts:
-                ev = str(opt.get("event") or "")
-                if not ev:
-                    continue
-                ev_combo.addItem(ev, ev)
-                ev_combo.setItemData(
-                    ev_combo.count() - 1,
-                    self._event_tip(ev, opt.get("name")),
-                    Qt.ToolTipRole)
-            idx = ev_combo.findData(str(row.get("event") or ""))
-            ev_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            ev_combo.set_text_alignment(Qt.AlignCenter)
-            # 列宽有限时单元格会截断, 悬停看中文名 + 完整事件名
-            ev_combo.setToolTip(str(
-                ev_combo.itemData(ev_combo.currentIndex(), Qt.ToolTipRole)
-                or ev_combo.currentText()))
-            ev_combo.currentIndexChanged.connect(
-                lambda _i, c=ev_combo: c.setToolTip(str(
-                    c.itemData(c.currentIndex(), Qt.ToolTipRole)
-                    or c.currentText())))
-            ev_combo.currentIndexChanged.connect(
-                lambda _i, r=i: self._prd_row_edited(r))
-            ev_combo.wrapHeightChanged.connect(
-                lambda r=i: QTimer.singleShot(
-                    0, lambda: table.resizeRowToContents(r)))
-            # 下拉框会吃掉右键, 单独给它挂右键触发菜单
-            fm = ev_combo.fontMetrics()
-            popup_w = max((fm.horizontalAdvance(ev_combo.itemText(k))
-                           for k in range(ev_combo.count())), default=0)
-            ev_combo.view().setMinimumWidth(min(popup_w + 40, 720))
-            ev_combo.setContextMenuPolicy(Qt.CustomContextMenu)
-            ev_combo.customContextMenuRequested.connect(
-                lambda pos, c=ev_combo: self._prd_event_combo_menu(c, pos))
-            # 宿器负责在行高内垂直居中(表格直接放控件会贴顶)
-            host = _CenteredCell(ev_combo, table)
-            host.setContextMenuPolicy(Qt.CustomContextMenu)
-            host.customContextMenuRequested.connect(
-                lambda pos, c=ev_combo: self._prd_event_combo_menu(c, pos))
-            table.setCellWidget(i, 0, host)
-        else:
-            ev = str(row.get("event") or "")
-            if not ev:
-                # 未找到对应事件: 给一个可输入中文的搜索框, 从全部事件里挑
-                # (用户 2026-12-08); 候选项按中文名包含匹配, 弹层中英对照
-                ev_combo = self._make_event_search_combo()
-                ev_combo.wrapHeightChanged.connect(
-                    lambda r=i: QTimer.singleShot(
-                        0, lambda: table.resizeRowToContents(r)))
-                table.setCellWidget(i, 0, _CenteredCell(ev_combo, table))
-            else:
-                info = (self._fault_expect or {}).get(ev) or {}
-                item = QTableWidgetItem(ev)
-                item.setToolTip(self._event_tip(
-                    ev, info.get("name") or row.get("name")))
-                item.setTextAlignment(Qt.AlignCenter)
-                table.setItem(i, 0, item)
+        # ★ 每一行都用可搜索的事件输入框(用户 2026-12-11): 输入中文名或英文
+        #   标识的关键字, 都能从候选事件里匹配, 不再只有"未找到事件"的行才支持
+        ev = str(row.get("event") or "")
+        extras = [(str(o.get("event") or ""), str(o.get("name") or ""))
+                  for o in (row.get("event_options") or [])
+                  if str(o.get("event") or "").strip()]
+        ev_combo = self._make_event_search_combo(
+            ev, str(row.get("name") or ""), extras)
+        ev_combo.set_text_alignment(Qt.AlignCenter)
+        ev_combo.wrapHeightChanged.connect(
+            lambda r=i: QTimer.singleShot(
+                0, lambda: table.resizeRowToContents(r)))
+        # 下拉框会吃掉右键, 单独给它挂右键触发菜单
+        ev_combo.setContextMenuPolicy(Qt.CustomContextMenu)
+        ev_combo.customContextMenuRequested.connect(
+            lambda pos, c=ev_combo: self._prd_event_combo_menu(c, pos))
+        # 宿器负责在行高内垂直居中(表格直接放控件会贴顶)
+        host = _CenteredCell(ev_combo, table)
+        host.setContextMenuPolicy(Qt.CustomContextMenu)
+        host.customContextMenuRequested.connect(
+            lambda pos, c=ev_combo: self._prd_event_combo_menu(c, pos))
+        table.setCellWidget(i, 0, host)
         type_combo = NoWheelComboBox()
         type_combo.addItems(list(ai_prd.KIND_OPTIONS))
         kind = ai_prd.normalize_kind(row.get("kind"), row.get("event"),
@@ -2422,6 +2649,33 @@ class DevicePage(QWidget):
                     or c.currentText())))
             table.setCellWidget(i, col, combo)
 
+    def _sync_prd_placeholder(self):
+        """有解析行时显示表格、隐藏占位; 没行时显示占位, 避免大屏空白.
+
+        ★ 光隐藏控件不够: 带 stretch 的隐藏控件仍会占住剩余高度(Qt 布局按
+          拉伸因子分配), 必须把 stretch 在占位和表格之间切换。
+        """
+        ph = getattr(self, "fault_prd_placeholder", None)
+        lay = getattr(self, "_fault_layout", None)
+        if ph is None or lay is None:
+            return
+        table = self.fault_prd_table
+        if table.isHidden():
+            # 没内容: 把占位插到表格原来的位置并占满剩余高度
+            if lay.indexOf(ph) < 0:
+                lay.insertWidget(max(0, lay.indexOf(table)), ph, 1)
+            ph.show()
+            lay.setStretch(lay.indexOf(ph), 1)
+            lay.setStretch(lay.indexOf(table), 0)
+        else:
+            # 有内容: 把占位**移出布局**(只 hide 仍会保留拉伸空间)
+            ph.hide()
+            if lay.indexOf(ph) >= 0:
+                lay.removeWidget(ph)
+            lay.setStretch(lay.indexOf(table), 1)
+        lay.invalidate()
+        lay.activate()
+
     def _fill_prd_table(self):
         table = self.fault_prd_table
         self._prd_chunk_token = getattr(self, "_prd_chunk_token", 0) + 1
@@ -2437,6 +2691,7 @@ class DevicePage(QWidget):
         self._prd_fill_pending = False
         self._fit_prd_columns()
         table.setVisible(bool(self._prd_rows))
+        self._sync_prd_placeholder()
         if self._prd_rows:
             QTimer.singleShot(0, table.resizeRowsToContents)
         self._apply_prd_filter()
@@ -2459,6 +2714,7 @@ class DevicePage(QWidget):
         #   反复布局/绘制 7 遍(首次进页面卡顿的主要来源); 建完再一次性显示。
         table.setUpdatesEnabled(False)
         table.setVisible(True)
+        self._sync_prd_placeholder()
         options = self._led_options()
         pos = {"i": 0}
         chunk = 20
@@ -4464,9 +4720,17 @@ class DevicePage(QWidget):
         out.sort(key=lambda x: (x[1], x[0]))
         return out
 
-    def _make_event_search_combo(self):
-        """未匹配到事件的行: 中文关键字包含匹配的事件输入框。"""
-        combo = _EventSearchCombo(self._event_search_options)
+    def _make_event_search_combo(self, current="", current_name="",
+                                 extra=None):
+        """事件输入框(所有行通用): 中英文关键字包含匹配候选事件。
+
+        extra: 本行 PRD 自带的候选事件 [(event, 中文名)], 一并列进候选。
+        点箭头展开的下拉只显示本行候选; 手动输入关键字仍搜索全部事件。
+        """
+        view_events = ([ev for ev, _n in (extra or []) if ev]
+                       or ([current] if current else []))
+        combo = _EventSearchCombo(self._event_search_options, current,
+                                  current_name, extra, view_events)
         combo.currentIndexChanged.connect(
             lambda _i, c=combo: self._on_event_search_picked(c))
         le = combo.lineEdit()
@@ -4477,10 +4741,31 @@ class DevicePage(QWidget):
         return combo
 
     def _on_event_search_picked(self, combo):
-        """搜索框选定/输入完成 → 按它所在行刷新并保存。"""
+        """事件输入框选定/输入完成 → 输入框只留英文事件名, 中文名交给表格列.  """
+        event = self._event_from_combo(combo)
+        if event and combo.currentText().strip() != event:
+            # 手动输入中文名后回车: 归一成英文标识(用户 2026-12-11),
+            # 中文名由 _apply_prd_names 填进「中文名」列
+            idx = combo.findData(event)
+            combo.blockSignals(True)
+            try:
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+                else:
+                    combo.setCurrentIndex(-1)
+                    combo.setEditText(event)
+            finally:
+                combo.blockSignals(False)
+            sync = getattr(combo, "_sync_wrap", None)
+            if sync is not None:
+                sync()
         table = self.fault_prd_table
         for row in range(table.rowCount()):
             if self._event_combo_at(row) is combo:
+                cur = (self._prd_rows[row].get("event")
+                       if 0 <= row < len(self._prd_rows) else None)
+                if event == str(cur or ""):
+                    return      # 没改事件: 不触发整行刷新(中文名保持原样)
                 self._prd_row_edited(row)
                 return
 
@@ -4488,18 +4773,23 @@ class DevicePage(QWidget):
         """从事件下拉/搜索框还原事件标识; 手动输入的中文名也能认。"""
         try:
             data = combo.currentData()
+            idx = combo.currentIndex()
         except RuntimeError:
             return ""
-        if data:
-            return str(data)
         text = combo.currentText().strip()
+        item_text = combo.itemText(idx).strip() if idx >= 0 else ""
+        # ★ 以输入框里**实际显示的文字**为准: 手动改过文字(中文名/英文标识/清空)
+        #   时, currentData 还是上一次选中的事件 —— 直接返回它会忽略用户输入,
+        #   清空也清不掉(用户 2026-12-11)
+        if data and text == item_text:
+            return str(data)
         if not text:
             return ""
         for i in range(combo.count()):
             name = str(combo.itemData(i, _EVENT_NAME_ROLE) or "")
-            item_text = combo.itemText(i)
-            if text in (item_text, name):
-                return str(combo.itemData(i) or item_text)
+            item_text_i = combo.itemText(i)
+            if text in (item_text_i, name):
+                return str(combo.itemData(i) or item_text_i)
         # 手动粘贴「中文（error_x）」/ 只输入英文标识
         m = re.search(r"（([a-zA-Z][a-zA-Z0-9_]*)）", text)
         if m:
@@ -5511,6 +5801,7 @@ class DevicePage(QWidget):
         worker.failed.connect(self._on_prd_notes_translate_failed)
         worker.finished.connect(
             lambda: setattr(self, "_prd_translate_worker", None))
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     def _on_prd_notes_translated(self, pending, cache, res):
@@ -5968,7 +6259,9 @@ class DevicePage(QWidget):
             texts.append(current)
         longest = max((fm.horizontalAdvance(t) for t in texts), default=0)
         width = max(260, min(longest + 72, 680))
-        if self.device_combo.width() != width:
+        # 下拉打开时改宽度会让 popup 重定位闪到左上角(用户 2026-12-11)
+        if not self.device_combo.popup_visible() \
+                and self.device_combo.width() != width:
             self.device_combo.setFixedWidth(width)
 
     def _select_ip(self, ip):
@@ -5979,6 +6272,10 @@ class DevicePage(QWidget):
         return False
 
     def _remember_ip(self, ip=None):
+        # ★ 测试/压测里禁止写真实 last_ip: 之前压测用 10.0.0.x 假 IP 连成功后
+        #   把它写进了用户设置, 打开工具就一直自动连 10.0.0.2(用户 2026-12-11)
+        if _is_pytest():
+            return
         ip = str(ip or self._selected_ip() or "").strip()
         if ip:
             self.settings.setValue("apos/last_ip", ip)
@@ -6020,13 +6317,17 @@ class DevicePage(QWidget):
 
     # ── 扫描 ──
     def scan(self, quiet=False):
+        # 连接完成前不允许扫描(按钮已置灰, 这里再兜一层)
+        if self._connecting or self._disconnecting:
+            return
         if self._scan_thread and self._scan_thread.isRunning():
             return
         self._scan_quiet = quiet          # 启动时后台扫描失败不弹窗
         self.scan_btn.setEnabled(False)
         self.status_label.setText("扫描中…")
         self.status_label.setStyleSheet("color:#2563eb;")
-        self._scan_thread = ScanThread(timeout=6.0, parent=self,
+        # 2.5 秒硬上限(通常应答后 1 秒内就返回), 刷新要快
+        self._scan_thread = ScanThread(timeout=2.5, parent=self,
                                        keep_ips={self._connected_ip or self._connect_ip},
                                        known=list(self._devices))
         self._scan_thread.finished.connect(self._scan_done)
@@ -6034,6 +6335,15 @@ class DevicePage(QWidget):
         self._scan_thread.start()
 
     def _scan_done(self, devices):
+        # 下拉正打开时重建列表会让 popup 闪到左上角: 等它关掉再更新
+        if self.device_combo.popup_visible():
+            def _retry():
+                try:
+                    self._scan_done(devices)
+                except RuntimeError:
+                    pass    # 关窗途中控件已销毁
+            QTimer.singleShot(250, _retry)
+            return
         self.scan_btn.setEnabled(True)
         keep_ip = self._connected_ip or self._connect_ip
         prev_ip = self._selected_ip()
@@ -6071,9 +6381,60 @@ class DevicePage(QWidget):
             len(devices), ", ".join(str(d.get("ip")) for d in devices)))
         self.status_label.setText(f"已发现 {len(devices)} 台可连接设备")
         self.status_label.setStyleSheet("color:#16a34a;")
+        # 缺型号/SN 的设备后台补读, 不拖慢列表显示; 延后启动, 让自动连接
+        # 先占住 SDK(补读与连接同时开会抢同一个 libapos 会话)
+        missing = [d for d in devices
+                   if not (d.get("sn") and d.get("model"))]
+        if missing and not _is_pytest():
+            def _later(ds=list(devices)):
+                try:
+                    self._start_identity_enrich(ds)
+                except RuntimeError:
+                    pass
+            QTimer.singleShot(2500, _later)
         if (os.environ.get("AUTOTEST_AUTO_CONNECT") and devices
                 and not self.connected and not self._connecting):
             QTimer.singleShot(100, self.connect_device)
+
+    def _start_identity_enrich(self, devices):
+        """连接已结束/未开始时, 后台补读缺失的型号/SN。"""
+        if self._connecting or self.connected:
+            return
+        missing = [d for d in devices
+                   if d.get("ip") and not (d.get("sn") and d.get("model"))]
+        if not missing:
+            return
+        w = _EnrichWorker(devices, self)
+        self._enrich_worker = w
+        w.done.connect(self._on_identity_enriched)
+        # 先清属性再 deleteLater: 否则 shutdown 里对已删除包装 isRunning() 会
+        # 抛 RuntimeError, 关窗流程中断(代码审查 2026-12-12)
+        w.finished.connect(
+            lambda w=w: (setattr(self, "_enrich_worker", None)
+                         if getattr(self, "_enrich_worker", None) is w
+                         else None))
+        w.finished.connect(w.deleteLater)
+        w.start()
+
+    def _on_identity_enriched(self, items):
+        """后台补读完成: 只填空缺字段, 不覆盖扫描结果/当前选择。"""
+        changed = False
+        cur = {str(d.get("ip") or ""): dict(d) for d in self._devices}
+        for it in items or []:
+            ip = str(it.get("ip") or "")
+            dev = cur.get(ip)
+            if dev is None:
+                continue
+            for key in ("sn", "model"):
+                if it.get(key) and not dev.get(key):
+                    dev[key] = it[key]
+                    changed = True
+        if not changed:
+            return
+        self._save_devices(list(cur.values()))
+        for it in items or []:
+            if it.get("ip"):
+                self._add_device_item(it, select=False)
 
     def _scan_failed(self, msg):
         self.scan_btn.setEnabled(True)
@@ -6086,7 +6447,7 @@ class DevicePage(QWidget):
             self._auto_scan_done = False
 
     # ── 连接 ──
-    def _make_service(self):
+    def _make_service(self, interval=None):
         if self._service is not None:
             return self._service
         if self._service_factory is not None:
@@ -6094,9 +6455,10 @@ class DevicePage(QWidget):
         else:
             client = AposClient(self.sdk_dir)
             # ★ 和 AutopackDebugger 一样走属性上传流(推送)；批量读退居兜底。
+            # interval 由 UI 线程先读好传入: QSettings 同一实例不跨线程读
             self._service = ParamService(
                 client, catalog.all_param_paths(),
-                interval=self._table_interval(),
+                interval=interval or self._table_interval(),
                 stream=UploadStream(self.sdk_dir),
                 stream_paths=catalog.all_monitor_paths(),
                 mcu=McuStream())
@@ -6266,20 +6628,30 @@ class DevicePage(QWidget):
 
     def connect_device(self):
         """发起连接（后台线程，UI 不阻塞）。结果见 _connect_done / connect_finished。"""
-        if self._connecting:
-            return
-        # ★ 上一台的 ConnectThread 在 done 之后还要补读基站版本（几秒），
-        #   这段时间不能把新连接插进去：两个线程会同时操作同一个 SDK 句柄。
-        old = self._connect_thread
-        if old is not None and old.isRunning():
-            old.cancel()
-            old.wait(800)          # 可取消的等待, 通常几十毫秒就退出
-            if old.isRunning():
-                self.status_label.setText("上一台设备仍在初始化，请稍后重试")
-                return
+        if self._connecting or self._disconnecting:
+            return      # 连接/断开中不允许切换或重复发起(IP 框也会置灰)
+        # 连接开始时取消后台补读, 避免两个 AposClient 同时操作同一 SDK
+        enrich = getattr(self, "_enrich_worker", None)
+        if enrich is not None:
+            try:
+                enrich.cancel()
+            except Exception:
+                pass
         ip = self._selected_ip()
         if not ip:
             QMessageBox.warning(self, "提示", "请先扫描或输入扫地机 IP")
+            return
+        # ★ 上一台的 ConnectThread 在 done 之后还要补读基站版本（几秒），
+        #   这段时间不能把新连接插进去：两个线程会同时操作同一个 SDK 句柄。
+        #   ★ 不能在 UI 线程 wait(): 切换 IP 时会卡窗口(用户 2026-12-11
+        #   反馈无响应); 改为排队, 旧线程彻底退出后由 _flush_pending_connect 接上。
+        old = self._connect_thread
+        if old is not None and old.isRunning():
+            # 连接结果已出但线程还在补读基站版本: 同一 IP 等它收尾后自动重试
+            old.cancel()
+            self._pending_connect_ip = ip
+            self._pending_connect_retries = 0
+            self.status_label.setText("上一台设备仍在初始化，稍后自动连接…")
             return
         # ★ 已连接同一台设备时不重复连接（用户 2026-11-26）：
         #   只有换了 IP 才重新发起，避免点「已连接」又把推流/任务打断。
@@ -6296,23 +6668,22 @@ class DevicePage(QWidget):
         try:
             if not ensure_sdk(self):
                 return
-            try:
-                service = self._make_service()
-            except AposError as e:
-                QMessageBox.warning(self, "SDK 不可用", str(e))
-                return
+            # ★ 服务也放到连接线程里创建: AposClient 加载 SDK DLL 需要时间,
+            #   放 UI 线程会让切换 IP 短暂无响应(用户 2026-12-11)
             # ★ 不再在 UI 线程 disconnect + connect + 读参数(切换 IP 卡顿的根因):
             #   AposClient.connect 内部会先断开旧连接; 读设备信息也在 ConnectThread 里做。
             self._connected = False
             self._connected_ip = ""
             self._link_ok = False
             self._connect_ip = ip
-            self.connect_btn.setEnabled(False)
-            self.device_combo.setEnabled(False)
-            self.disconnect_btn.setEnabled(False)
+            # 连接中: IP 框/扫描/连接置灰, 只有「断开」可立即中断
+            self._sync_connect_btn()
             # 连接状态统一由右上角导航显示(connectingChanged)，本页不再重复提示
             self.connectingChanged.emit(True, ip)
-            thread = ConnectThread(service, ip, self)
+            interval = self._table_interval()   # UI 线程读好设置
+            thread = ConnectThread(
+                self._service, ip, self,
+                service_factory=lambda: self._make_service(interval))
             thread.done.connect(self._connect_done)
             thread.info_ready.connect(self._info_ready)
             # ★ 不能在 done 时就丢引用: 线程还要补读基站版本, 提前清空会让
@@ -6332,9 +6703,31 @@ class DevicePage(QWidget):
         if self._connect_thread is thread:
             self._connect_thread = None
         thread.deleteLater()
+        # 切换 IP 时旧线程的收尾(基站版本等)结束 → 接上排队的新 IP
+        self._flush_pending_connect()
 
     def _connect_done(self, ok, ip, info):
         """后台连接结束（UI 线程）：更新状态/保存设备/读参数路径。"""
+        # 服务是在连接线程里创建的, 这里接回 UI 侧引用
+        th = self._connect_thread
+        svc = getattr(th, "service", None) if th is not None else None
+        if svc is not None:
+            self._service = svc
+        # 用户连接中点过「断开」: 这次连接结果直接丢弃, 并清掉可能的会话
+        if getattr(self, "_ignore_connect_result", False):
+            self._ignore_connect_result = False
+            self._connecting = False
+            self._connect_ip = ""
+            self.connectingChanged.emit(False, "")
+            if svc is not None and not self._disconnecting:
+                self._disconnecting = True
+                t = DisconnectThread(svc, self)
+                t.done.connect(self._disconnect_done)
+                t.finished.connect(t.deleteLater)
+                self._disconnect_thread = t
+                t.start()
+            self._sync_connect_btn()
+            return
         self._connecting = False
         self._connect_ip = ""
         self.connect_btn.setEnabled(True)
@@ -6342,12 +6735,31 @@ class DevicePage(QWidget):
         self.connectingChanged.emit(False, "")
         info = info or {}
         if not ok:
+            # ★ 用户已切到别的 IP(或已排队): 这台旧的失败不再提示 ——
+            #   否则快速切换瞬间就弹"连接失败", 看起来像新 IP 连不上
+            #   (用户 2026-12-11)
+            abandoned = bool(self._pending_connect_ip) or (
+                str(self._selected_ip() or "") not in ("", ip))
             self._connected = False
             self._connected_ip = ""
             self._link_ok = False
             self._device_info = {}
             self._update_info_label()
             self.disconnect_btn.setEnabled(False)
+            if abandoned:
+                log.info(f"[连接] {ip} 失败(已切换到新 IP, 忽略提示): "
+                         f"{str(info.get('error') or '').strip()}")
+                self._last_snapshot = {"ok": {}, "failed": {}, "ts": 0}
+                self.curve_view.clear_history()
+                self._rebuild_table()
+                self._connecting = False
+                self._connect_ip = ""
+                self.connect_btn.setEnabled(True)
+                self.device_combo.setEnabled(True)
+                self.connectingChanged.emit(False, "")
+                self._flush_pending_connect()
+                self._sync_connect_btn()
+                return
             # ★ 切换设备失败时不能把上一台的旧值留在表里: 否则看起来像
             #   "参数没有更新"(用户 2026-11-10 切到 192.168.10.21 的实际现象)。
             self._last_snapshot = {"ok": {}, "failed": {}, "ts": 0}
@@ -6493,8 +6905,15 @@ class DevicePage(QWidget):
 
         auto=True: 断链触发的断开 —— 保留自动重连预算; 用户手动断开则清零。
         """
-        if self._connecting or self._disconnecting:
+        if self._disconnecting:
             return
+        # ★ 连接中也允许点「断开」: 立即取消当前连接并断开所有会话
+        #   (用户 2026-12-11: 只有断开按钮要能随时响应)
+        if self._connecting:
+            self._ignore_connect_result = True
+            self._connecting = False
+            self._connect_ip = ""
+            self.connectingChanged.emit(False, "")
         if not auto:
             self._relink_left = 0
         # ★ 用户主动断开: 取消排队中的切换 IP, 否则断开后又会自动连回去
@@ -6507,8 +6926,8 @@ class DevicePage(QWidget):
         self._connected_ip = ""
         self._device_info = {}
         self._update_info_label()
-        self.disconnect_btn.setEnabled(False)
-        self.connect_btn.setEnabled(False)
+        # 断开按钮立即置灰; IP/扫描/连接按钮恢复可用
+        self._sync_connect_btn()
         if self._service is None:
             self._disconnect_done()
             return
@@ -6543,10 +6962,29 @@ class DevicePage(QWidget):
             return
         same = (self.connected and self._link_ok
                 and self._selected_ip() == self._connected_ip)
-        text = ("连接中…" if self._connecting
-                else "已连接" if same else "连接")
+        if self._disconnecting:
+            text = "断开中…"
+        elif self._connecting:
+            text = "连接中…"
+        elif same:
+            text = "已连接"
+        else:
+            text = "连接"
         if btn.text() != text:
             btn.setText(text)
+        # ★ 连接完成前 IP 框/扫描/连接按钮置灰; 只有「断开」可立即中断
+        #   (用户 2026-12-11)
+        busy = bool(self._connecting or self._disconnecting)
+        combo = getattr(self, "device_combo", None)
+        if combo is not None:
+            combo.setEnabled(not busy)
+        scan = getattr(self, "scan_btn", None)
+        if scan is not None:
+            scan.setEnabled(not busy)
+        btn.setEnabled(not busy)
+        disc = getattr(self, "disconnect_btn", None)
+        if disc is not None:
+            disc.setEnabled(busy or bool(self.connected))
 
     def shared_stream(self):
         """全局唯一的设备推送会话(用户 2026-11-27)。
@@ -6650,17 +7088,18 @@ class DevicePage(QWidget):
         if self.connected and ip == self._connected_ip:
             return True
         if self._connecting or self._disconnecting:
-            # ★ 旧连接还在进行时切换 IP 不能直接丢掉: 排队, 结束后立刻连新 IP
-            #   (用户 2026-11-16: 打开界面初始连接期间切换 IP 没有生效)。
-            if (self._disconnecting
-                    or ip != self._connect_ip):
-                self._pending_connect_ip = ip
-                return True
+            # ★ 连接完成前不允许切换 IP(用户 2026-12-11): IP 框/扫描/连接
+            #   都已置灰; 这里再兜一层, 返回 False 时上层只提示"请稍候",
+            #   不再排队(排队会让快速切换的请求堆在一起)
             return False
         if not self._select_ip(ip):
             self.device_combo.setEditText(ip)
         self.connect_device()
-        return bool(self._connecting)
+        # 已发起 / 已排队(上一台线程还在收尾) 都算成功发起, 否则上层会误弹
+        # "连接扫地机失败"(用户 2026-12-11 快速切换时实测)
+        return bool(self._connecting or self._pending_connect_ip
+                    or (self._connect_thread is not None
+                        and self._connect_thread.isRunning()))
 
     def _flush_pending_connect(self):
         """把排队的新 IP 在旧连接线程彻底退出后接上。"""
@@ -6935,17 +7374,32 @@ class DevicePage(QWidget):
         if self._current_page == 0:
             self._set_paths_for_tab()
 
+    def auto_scan(self, delay_ms=0):
+        """首次进工具/进设备页时自动扫描一次 IP(用户 2026-12-11)。"""
+        if _is_pytest() or self._auto_scan_done:
+            return
+        self._auto_scan_done = True
+        if delay_ms:
+            QTimer.singleShot(int(delay_ms), lambda: self.scan(quiet=True))
+        else:
+            self.scan(quiet=True)
+
     def showEvent(self, ev):
         super().showEvent(ev)
-        if not self._auto_scan_done and not _is_pytest():
-            self._auto_scan_done = True
-            QTimer.singleShot(200, self.scan)
+        self.auto_scan(200)
         # 首次进入时检查 SDK（主窗口启动时也会检查一次）
         if not _is_pytest():
             self._refresh_sdk()
 
     def shutdown(self):
         self._timer.stop()
+        # ★ 先取消扫描: TCP 兜底/补读 SN 会连真实设备, 关窗时要第一时间停,
+        #   否则关窗要等几十秒(实测 53 秒)
+        if self._scan_thread and self._scan_thread.isRunning():
+            try:
+                self._scan_thread.cancel()
+            except Exception:
+                pass
         try:
             self.device_log_tab.shutdown()
         except Exception:
@@ -6959,26 +7413,34 @@ class DevicePage(QWidget):
                 t.cancel()
             except Exception:
                 pass
+        from gui.qthread_safe import detach_running_thread
+        # 先给 3 秒正常收尾; 卡在网络/SSH 上的线程脱管, 关窗不再干等
         for attr in ("_connect_thread", "_disconnect_thread", "_send_worker",
                      "_robot_cfg_worker", "_prd_translate_worker", "_slam_worker",
-                     "_voice_check_worker", "_ai_prd_worker", "_prd_prep_worker"):
+                     "_voice_check_worker", "_prd_worker", "_prd_prep_worker",
+                     "_enrich_worker"):
             t = getattr(self, attr, None)
-            if t is not None and t.isRunning():
-                t.wait(6000)          # 关窗: 等后台连接/断开/发送收尾
-                # ★ 仍在跑就继续等: 析构运行中的 QThread 会 qFatal。
-                #   机器人配置读取/PRD 翻译都是网络请求, 可能超过 6 秒。
-                for _ in range(3):
-                    if not t.isRunning():
-                        break
-                    t.wait(60000)
-        if self._service is not None:
+            if t is None:
+                continue
             try:
-                self._service.disconnect()
-            except Exception:
-                pass
+                running = t.isRunning()
+            except RuntimeError:
+                continue        # 包装已删除(deleteLater 之后), 无需处理
+            if running:
+                detach_running_thread(t, 1500)
+        # 学习库 AI 审核线程可能不止一个
+        for t in list(getattr(self, "_prd_audit_threads", ())):
+            try:
+                running = t.isRunning()
+            except RuntimeError:
+                continue
+            if running:
+                detach_running_thread(t, 1500)
+        if self._service is not None:
+            # 断开也可能 join 几秒: 放后台线程, 关窗不阻塞
+            t = DisconnectThread(self._service, self)
+            t.start()
+            detach_running_thread(t, 800)
         if self._scan_thread and self._scan_thread.isRunning():
             self._scan_thread.cancel()
-            self._scan_thread.wait(5000)
-            # ★ 仍在跑就继续等: QThread 还活着时窗口析构会 qFatal(0xC0000409)
-            if self._scan_thread.isRunning():
-                self._scan_thread.wait()
+            detach_running_thread(self._scan_thread, 1500)

@@ -958,7 +958,8 @@ def test_steps_dialog_fits_cards(qapp):
     dlg.show()
     try:
         qapp.processEvents()
-        assert dlg.width() >= 700, f"步骤对话框应更大: {dlg.width()}"
+        # 2026-12-11 布局收紧: 760→680(按钮贴近内容), 仍要容得下卡片最小宽
+        assert dlg.width() >= 660, f"步骤对话框应更大: {dlg.width()}"
         ed = dlg._edits["steps_yaml"][0]
         ed.add_step("click")
         ed.add_step("assert")

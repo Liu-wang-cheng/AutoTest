@@ -155,7 +155,6 @@ class EndurancePage(MapCacheMixin, QWidget):
         if self._persist:
             self._load_settings()
         self._loading = False
-        self._refresh_latest()
         if device is not None and hasattr(device, "connect_finished"):
             device.connect_finished.connect(self._on_robot_connected)
 
@@ -221,8 +220,29 @@ class EndurancePage(MapCacheMixin, QWidget):
         combo_bar.addWidget(self.all_btn)
         combo_bar.addWidget(add_btn)
         combo_bar.addWidget(del_btn)
+        combo_bar.addWidget(reset_btn)   # 恢复默认靠左(用户 2026-12-11)
         combo_bar.addStretch(1)
-        combo_bar.addWidget(reset_btn)
+        # ★ 开始/停止与报告目录挪到「测试组合」这一行右侧(用户 2026-12-11)
+        self.start_btn = QPushButton("开始测试")
+        self.start_btn.setObjectName("runBtn")
+        self.stop_btn = QPushButton("停止")
+        self.stop_btn.setObjectName("stopBtn")
+        self.stop_btn.setEnabled(False)
+        self.start_btn.clicked.connect(self.start)
+        self.stop_btn.clicked.connect(self.stop)
+        self.state_label = QLabel("")
+        self.state_label.setStyleSheet("color:#64748b;")
+        self.open_report_btn = QPushButton("打开测试报告目录")
+        self.open_report_btn.setObjectName("enduranceActionBtn")
+        self.open_report_btn.clicked.connect(self._open_report)
+        self.open_report_btn.setToolTip("打开续航测试报告目录")
+        combo_bar.addSpacing(10)
+        combo_bar.addWidget(self.state_label)
+        combo_bar.addSpacing(8)
+        combo_bar.addWidget(self.open_report_btn)
+        combo_bar.addSpacing(8)
+        combo_bar.addWidget(self.start_btn)
+        combo_bar.addWidget(self.stop_btn)
         root.addLayout(combo_bar)
 
         self.table = QTableWidget(0, 6)
@@ -263,27 +283,6 @@ class EndurancePage(MapCacheMixin, QWidget):
         root.addWidget(self.table, 2)
 
         self.table.itemChanged.connect(lambda *_: self._save_settings())
-        btns = QHBoxLayout()
-        self.start_btn = QPushButton("开始测试")
-        self.start_btn.setObjectName("runBtn")
-        self.stop_btn = QPushButton("停止")
-        self.stop_btn.setObjectName("stopBtn")
-        self.stop_btn.setEnabled(False)
-        self.start_btn.clicked.connect(self.start)
-        self.stop_btn.clicked.connect(self.stop)
-        btns.addWidget(self.start_btn)
-        btns.addWidget(self.stop_btn)
-        btns.addStretch(1)
-        self.state_label = QLabel("")
-        self.state_label.setStyleSheet("color:#64748b;")
-        btns.addWidget(self.state_label)
-        btns.addSpacing(8)
-        self.open_report_btn = QPushButton("打开续航测试报告目录")
-        self.open_report_btn.setObjectName("enduranceActionBtn")
-        self.open_report_btn.clicked.connect(self._open_report)
-        self.open_report_btn.setToolTip("打开续航测试报告目录")
-        btns.addWidget(self.open_report_btn)
-        root.addLayout(btns)
 
         card = QFrame()
         card.setObjectName("chipStrip")
@@ -835,40 +834,12 @@ class EndurancePage(MapCacheMixin, QWidget):
         return path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
 
     def _report_dir(self):
-        """续航测试报告所在目录（最新报告的同级目录；还没有则 reports 根）。"""
-        if self._report and os.path.isfile(self._report):
-            return os.path.dirname(self._report)
+        """续航测试报告根目录(整个目录, 不再定位/打开最新一次报告的子目录)."""
         return os.path.join(BASE_DIR, "reports",
                             REPORT_SUBDIRS["endurance"])
 
-    def _refresh_latest(self):
-        """定位最近一次续航 Excel，用来给「打开报告目录」定位目录。"""
-        root = os.path.join(BASE_DIR, "reports",
-                            REPORT_SUBDIRS["endurance"])
-        try:
-            names = os.listdir(root)
-        except OSError:
-            names = []
-        dirs = [os.path.join(root, n) for n in names
-                if n.startswith(("endurance_suite_", "endurance_", "shutdown_"))
-                and os.path.isdir(os.path.join(root, n))]
-        cands = []
-        for d in dirs:
-            try:
-                cands.extend(os.path.join(d, n) for n in os.listdir(d)
-                             if n.lower().endswith(".xlsx"))
-            except OSError:
-                pass
-        cands.extend(os.path.join(root, n) for n in names
-                     if n.startswith("续航测试") and n.lower().endswith(".xlsx"))
-        report = max(cands, key=os.path.getmtime) if cands else ""
-        self._report = report
-        self.open_report_btn.setToolTip(self._report_dir())
-        if report:
-            self._append("[报告] 最近一次续航报告: %s" % report)
-
     def _open_report(self):
-        """打开续航测试报告目录（用户 2026-11-26：只看最终报告所在目录）。"""
+        """打开整个续航测试报告目录(用户 2026-12-11: 不是最新一份报告)."""
         d = self._report_dir()
         try:
             os.makedirs(d, exist_ok=True)
@@ -885,7 +856,7 @@ class EndurancePage(MapCacheMixin, QWidget):
     def shutdown(self):
         if self.is_running():
             self.worker.stop()
-            self.worker.wait(10000)
-            if self.worker is not None and self.worker.isRunning():
-                self.worker.wait()   # 运行中的 QThread 被析构会 qFatal
+            from gui.qthread_safe import detach_running_thread
+            # 3 秒收尾不成就脱管, 关窗不再卡几十秒
+            detach_running_thread(self.worker, 3000)
         self.runningChanged.emit(False)

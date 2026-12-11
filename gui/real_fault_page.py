@@ -528,9 +528,11 @@ class RealFaultPage(QWidget):
     def shutdown(self):
         # ★ 关窗时必须等后台线程真正退出: 恢复流程最长几十秒(重启 carrier/app),
         #   固定等 8 秒后窗口析构会销毁仍在运行的 QThread → qFatal 闪退。
+        from gui.qthread_safe import detach_running_thread
         if self.worker is not None:
             self.worker.stop()
-            self.worker.wait()
+            # 3 秒内没退出(卡在 adb/网络)就脱管, 避免关窗长卡
+            detach_running_thread(self.worker, 3000)
         for attr in ("_ready_worker", "_recover_worker"):
             t = getattr(self, attr, None)
             if t is not None and t.isRunning():
@@ -540,7 +542,5 @@ class RealFaultPage(QWidget):
                         stop()
                     except Exception:
                         pass
-                t.wait()
-                if t.isRunning():
-                    t.wait()
+                detach_running_thread(t, 3000)
 

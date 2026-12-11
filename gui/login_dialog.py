@@ -24,7 +24,7 @@ QLabel#brandSub { color: #94a3b8; font-size: 12px; }
 QLabel#fieldLabel { color: #475569; font-size: 12px; }
 QLabel#errorText { color: #dc2626; font-size: 12px; }
 QLineEdit {
-    background: #ffffff; border: 1px solid #d9dee6; border-radius: 7px;
+    background: #ffffff; border: 1px solid #94a3b8; border-radius: 7px;
     padding: 7px 10px; color: #1e293b; font-size: 13px;
     selection-background-color: #dbeafe;
 }

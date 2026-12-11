@@ -168,21 +168,25 @@ QToolButton { background: transparent; border: none; color: #98a2b0; padding: 2p
 QToolButton:hover { background: #eef1f5; color: #475569; }
 
 QLineEdit, QComboBox {
-    background: #ffffff; border: 1px solid #d9dee6; border-radius: 6px;
+    /* 边框比按钮/卡片描边更深一档: 白底上输入框边界更清楚(用户 2026-12-11) */
+    background: #ffffff; border: 1px solid #94a3b8; border-radius: 6px;
     padding: 4px 8px; color: #333;
 }
 QLineEdit:focus, QComboBox:focus { border-color: #2563eb; }
-QLineEdit:disabled, QComboBox:disabled { background: #f1f5f9; color: #a0aec0; }   /* 执行锁定态视觉 */
+QLineEdit:disabled, QComboBox:disabled {
+    background: #f1f5f9; color: #a0aec0; border-color: #d9dee6;
+}   /* 执行锁定态视觉(禁用态保持浅描边, 不抢眼) */
 QLineEdit#caseName { font-weight: bold; }
 QComboBox::drop-down { border: none; width: 18px; }
 QComboBox::down-arrow { image: url(@CHEV_DOWN@); width: 10px; height: 6px; }   /* 下拉箭头标识 */
 
 /* 次数输入框:增减按钮内嵌框内右侧上下两半,细线 chevron 箭头(抗锯齿 PNG) */
 QSpinBox {
-    background: #ffffff; border: 1px solid #d9dee6; border-radius: 6px;
+    background: #ffffff; border: 1px solid #94a3b8; border-radius: 6px;
     padding: 4px 22px 4px 8px; color: #333;
 }
 QSpinBox:focus { border-color: #2563eb; }
+QSpinBox:disabled { background: #f1f5f9; color: #a0aec0; border-color: #d9dee6; }
 QSpinBox::up-button {
     subcontrol-origin: border; subcontrol-position: top right;
     width: 16px; height: 12px; margin: 3px;   /* margin 收缩:箭头不贴框边圆角 */

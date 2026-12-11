@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication,
                                QHBoxLayout, QHeaderView, QLabel, QMenu,
                                QPushButton, QTableWidget, QTableWidgetItem,
@@ -22,15 +23,16 @@ from core.apos.status import CLEAN_STATUSES, status_label
 MAX_ROWS = 500
 CATEGORIES = ("全部", "清扫", "全局清扫", "选区清扫", "划区清扫", "定点清扫",
               "充电", "回充", "洗拖布", "烘干", "集尘", "建图", "报错故障",
-              "其他")
+              "内存", "其他")
 CLEAN_CATEGORIES = frozenset({"全局清扫", "选区清扫", "划区清扫", "定点清扫"})
 COL_TIME, COL_CAT, COL_NAME, COL_RAW, COL_DETAIL = range(5)
 
-_EVENT_RE = re.compile(r"event(?:_id)?\s*[:=]\s*([A-Za-z][A-Za-z0-9_]*)")
-_ERROR_RE = re.compile(r"\b(error_[a-z0-9_]+)\b")
-#: 不带 event: 前缀的失败/定位失败事件(debug_proxy 直接以事件名为标签)
-_FAIL_RE = re.compile(
-    r"\b([a-z][a-z0-9_]*(?:fail|failure|lost_pose)[a-z0-9_]*)\b")
+#: event:xxx / event_id xxx(带不带冒号都见过)
+_EVENT_RE = re.compile(
+    r"event(?:_id)?\s*(?:[:=]\s*|\s+)([A-Za-z][A-Za-z0-9_]*)")
+#: debug_proxy 的事件标签: `1317/debug_proxy E/error_fan_stuck: {}`
+#: 只认 I/E 级别的标签; D/xxx.cpp 和 JSON 字段(error_code)不算事件。
+_TAG_EVENT_RE = re.compile(r"(?:^|[\s/])[IE]/([a-z][a-z0-9_]*)\s*:")
 _BEEP_RE = re.compile(r"beep:\s*(\d+)")
 _CODE_RE = re.compile(r"\bcode[=:]\s*(\d+)")
 
@@ -43,8 +45,12 @@ def _status_name(status):
 
 
 def _event_detail(line):
-    """事件说明只留可读信息(语音/故障码), 没有就截断原始日志."""
+    """事件说明只留可读信息(语音/故障码/内存), 没有就截断原始日志."""
     text = str(line or "")
+    mem = re.search(r"Current memory free\s*(\d+)KB.*?Memory cleaner\s*(\d+)KB",
+                    text, re.I)
+    if mem:
+        return f"剩余内存 {mem.group(1)}KB · 已清理 {mem.group(2)}KB"
     parts = []
     beep = _BEEP_RE.search(text)
     code = _CODE_RE.search(text)
@@ -156,6 +162,10 @@ def event_category(event):
         return "其他"
     if "erp" in low:
         return "其他"
+    # 内存清理事件(event_memory_cleaner)不是清扫动作: 名字里带 clean 会被
+    # 下面的清扫判断误归类(用户 2026-12-11)
+    if "memory" in low or low.startswith("mem_"):
+        return "内存"
     if "wash" in low and "mop" in low:
         return "洗拖布"
     if "dry" in low:
@@ -222,13 +232,12 @@ def _erp_name(line):
 def event_ids_in_line(line):
     """从一行设备日志里提取事件标识(去重保序)."""
     text = str(line or "")
-    out = []
-    for m in _EVENT_RE.finditer(text):
-        out.append(m.group(1))
-    for m in _ERROR_RE.finditer(text):
-        out.append(m.group(1))
-    for m in _FAIL_RE.finditer(text):
-        out.append(m.group(1))
+    out = [m.group(1) for m in _EVENT_RE.finditer(text)]
+    for m in _TAG_EVENT_RE.finditer(text):
+        ev = m.group(1)
+        # 工作状态由 _record_status 单独记录, 不能再当触发事件
+        if not ev.startswith("work_status_"):
+            out.append(ev)
     seen = set()
     return [x for x in out if not (x in seen or seen.add(x))]
 
@@ -238,6 +247,8 @@ def event_display_name(ev, line):
     if "erp" in str(ev).lower():
         return _erp_name(line)
     low = str(ev).lower()
+    if "memory" in low or low.startswith("mem_"):
+        return "内存信息"
     category = clean_event_category(ev)
     if category:
         if any(k in low for k in ("done", "finish", "complete")):
@@ -436,13 +447,22 @@ class DeviceLogTab(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         # 不要选中高亮/虚线焦点框(用户 2026-12-10)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.table.setFocusPolicy(Qt.NoFocus)
+        # 按行多选(Ctrl/Shift), 方便一次复制多行日志
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setFocusPolicy(Qt.ClickFocus)
         self.table.setWordWrap(True)
         self.table.setTextElideMode(Qt.ElideNone)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._table_menu)
+        # ★ 只在焦点位于本表时生效: 默认的 WindowShortcut 会和设备参数页
+        #   同窗口的 Ctrl+C 快捷键冲突, Qt 判定为歧义 → 两个都不触发
+        #   (用户 2026-12-11 反馈设备日志无法快捷键复制)
+        sc = QShortcut(QKeySequence.Copy, self.table,
+                       activated=self._copy_selection)
+        sc.setContext(Qt.WidgetWithChildrenShortcut)
         self.table.setStyleSheet(
             "QTableWidget{outline:0;} "
+            "QTableWidget::item:focus{outline:none;} "
             "QTableWidget::item:selected{background:transparent;"
             "color:inherit;}")
         self.table.setAlternatingRowColors(True)
@@ -477,9 +497,10 @@ class DeviceLogTab(QWidget):
                 worker.stop()
             except Exception:
                 pass
-            worker.wait(3000)
-            if worker.isRunning():
-                worker.wait()      # 析构运行中的 QThread 会 qFatal, 必须等完
+            # 3 秒还没退出(SSH 卡住)就脱离父对象, 关窗不再干等
+            from gui.qthread_safe import detach_running_thread
+            if not detach_running_thread(worker, 3000):
+                self._history_worker = None
 
     def current_clean_category(self):
         """最近一次 clean_start 解析出的清扫类型(供参数表「工作状态」用)."""
@@ -683,18 +704,28 @@ class DeviceLogTab(QWidget):
             return
         rows = {}
         for idx in indexes:
-            rows.setdefault(idx.row(), []).append(idx.text())
+            # selectedIndexes() 返回 QModelIndex(没有 .text()), 要按行列取 item
+            item = self.table.item(idx.row(), idx.column())
+            rows.setdefault(idx.row(), []).append(
+                item.text() if item is not None else "")
         QApplication.clipboard().setText(
             chr(10).join(chr(9).join(v) for v in rows.values()))
 
     def _copy_current_row(self):
-        row = self.table.currentRow()
-        if row < 0:
-            return
-        values = [self.table.item(row, c).text()
-                  if self.table.item(row, c) is not None else ""
-                  for c in range(self.table.columnCount())]
-        QApplication.clipboard().setText("	".join(values))
+        """复制整行: 有多个选中行时一次复制全部(用户 2026-12-11)."""
+        rows = sorted({i.row() for i in self.table.selectedIndexes()})
+        if not rows:
+            row = self.table.currentRow()
+            if row < 0:
+                return
+            rows = [row]
+        lines = []
+        for row in rows:
+            values = [self.table.item(row, c).text()
+                      if self.table.item(row, c) is not None else ""
+                      for c in range(self.table.columnCount())]
+            lines.append("\t".join(values))
+        QApplication.clipboard().setText("\n".join(lines))
 
     def _add_row(self, category, name, raw, detail):
         row = {"time": time.strftime("%Y-%m-%d %H:%M:%S"),

@@ -190,6 +190,44 @@ def test_parse_fault_verification_beep_led_code():
     assert "code=926" in ev and "id:error_fan_stuck" not in ev
 
 
+def test_parse_led_falls_back_to_following_work_status_block():
+    """★ ZY2L 事件自身灯显 data:{}，真正点灯的是随后的 work_status_error
+    灯显块(2026-12-11 真机日志实测): 本事件灯显为空时要用状态灯显兜底。"""
+    from core.apos.faults import parse_verification
+    lines = [
+        (1.0, "application_frame.cpp:225 event:error_fan_stuck, beep:0640, "
+              "ismust_play:1"),
+        (1.01, "led_show_base.cpp:34 event_id: error_fan_stuck, "
+               "silentmode: 0,"),
+        (1.01, "led_music_handle.cpp:242 <LedPreProcess> "
+               "current_work_status: work_status_total_clean, "
+               "event_id: error_fan_stuck"),
+        (1.02, "led_show_base.cpp:245 <LedWrite> event_id: error_fan_stuck, "
+               "must_show: 1, silentmode: 0, show_led: 1 data: {}"),
+        (1.03, "-->> after applying for lights_effect_set data: null"),
+        (1.2, "led_show_base.cpp:34 event_id: work_status_error, "
+              "silentmode: 0,"),
+        (1.2, "led_music_handle.cpp:242 <LedPreProcess> "
+              "current_work_status: work_status_error, "
+              "event_id: work_status_error"),
+        (1.2, "led_show_base.cpp:245 <LedWrite> event_id: work_status_error, "
+              "must_show: 1, silentmode: 0, show_led: 1 data: {"),
+        (1.21, '"rgb_led__home" : "all_off",'),
+        (1.21, '"rgb_led__start" : "red_flick"'),
+        (1.22, "}"),
+    ]
+    res = parse_verification(lines, "error_fan_stuck")
+    assert res["beep"] == "0640"
+    assert res["led"] == {"rgb_led__home": "all_off",
+                          "rgb_led__start": "red_flick"}
+
+    # 状态灯显离事件太远(>3 秒)不归给它
+    far = lines[:5] + [(6.0, "led_show_base.cpp:245 <LedWrite> "
+                             "event_id: work_status_error, data: {"),
+                       (6.01, '"rgb_led__start" : "red_flick"')]
+    assert parse_verification(far, "error_fan_stuck")["led"] == {}
+
+
 def test_parse_fault_code_from_last_error_msg():
     """★ ZY2L 不打数字 code, 只报 last_error_msg = E_xxx(用户 2026-12-10 实测)。"""
     from core.apos.faults import parse_verification

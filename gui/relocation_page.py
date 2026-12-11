@@ -401,7 +401,7 @@ class RelocationPage(QWidget):
         self.stop_btn.setObjectName("chipBtn")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self.stop)
-        self.report_btn = QPushButton("打开报告目录")
+        self.report_btn = QPushButton("打开测试报告目录")
         self.report_btn.setObjectName("chipBtn")
         self.report_btn.setToolTip("打开重定位测试报告目录")
         self.report_btn.clicked.connect(self._open_report_dir)
@@ -527,12 +527,12 @@ class RelocationPage(QWidget):
 
     def shutdown(self):
         self.stop()
-        for attr in ("worker", "plan_worker"):
+        from gui.qthread_safe import detach_running_thread
+        for attr in ("worker", "plan_worker", "_map_thread"):
             t = getattr(self, attr, None)
             if t is not None and t.isRunning():
-                t.wait(10000)
-                if t.isRunning():
-                    t.wait()
+                # 卡在 SSH/网络超时时不再干等(以前关窗会无响应几十秒)
+                detach_running_thread(t, 1500)
 
     def _append_log(self, msg):
         self.log_view.appendPlainText(

@@ -864,3 +864,25 @@ def test_wash_wait_only_for_mop_modes():
     assert "work_status_dry_mop" in RETURN_DONE_STATUSES
     assert "work_status_charging" in RETURN_DONE_STATUSES
     assert "work_status_full_charging" in RETURN_DONE_STATUSES
+
+
+def test_endurance_report_dir_is_root_and_button_unified():
+    """★ 打开的是整个续航测试报告目录, 不是最新一份报告的子目录;
+    按钮统一叫「打开测试报告目录」, 且不再打印"最近一次续航报告"日志
+    (用户 2026-12-11)。"""
+    import pytest
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from core.driver import REPORT_SUBDIRS
+    from gui.endurance_page import BASE_DIR, EndurancePage
+    app = QApplication.instance() or QApplication([])
+    p = EndurancePage(device=None, settings=None)
+    try:
+        root = os.path.join(BASE_DIR, "reports", REPORT_SUBDIRS["endurance"])
+        assert p.open_report_btn.text() == "打开测试报告目录"
+        assert p._report_dir() == root
+        p._report = os.path.join(root, "某次报告", "x.xlsx")
+        assert p._report_dir() == root, "目录不跟随最新报告"
+        assert "最近一次续航报告" not in p.log.toPlainText()
+    finally:
+        p.shutdown()

@@ -25,7 +25,7 @@ class RobotConnectDialog(QDialog):
         self.setMinimumWidth(460)
         self._build()
         self._load_devices()
-        make_card_dialog(self)   # 无外框卡片风格
+        make_card_dialog(self, close=False)   # 无外框卡片风格
 
     def _build(self):
         root = QVBoxLayout(self)
@@ -150,7 +150,10 @@ class RobotConnectDialog(QDialog):
         self.device_page.connect_finished.connect(on_finished)
         try:
             started = self.device_page.connect_to(ip)
-            if started and self.device_page.connecting:
+            if started and (self.device_page.connecting
+                            or getattr(self.device_page,
+                                       "_pending_connect_ip", "")):
+                # 已排队(上一台连接在收尾)也要等结果, 不能立刻判失败
                 timer.start(25000)
                 loop.exec()
         finally:

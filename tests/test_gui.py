@@ -36,6 +36,56 @@ def win(qapp, monkeypatch, tmp_path):
     w.close()
 
 
+def test_robot_ip_popup_positioned_before_show(qapp, monkeypatch):
+    """★ IP 下拉必须在 show() 之前定位, 否则会先闪到左上角再跳过去
+    (用户 2026-12-11 反馈"下拉框闪一下到界面左边")。"""
+    from gui import app_pages
+    combo = app_pages._RobotIpCombo()
+    combo.setEditable(True)
+    combo.addItem("CLA_ZY2L-LDTest0012-192.168.10.21", "192.168.10.21")
+    combo.resize(180, 30)
+    combo.show()
+    qapp.processEvents()
+    seen = {}
+    orig_show = app_pages.QFrame.show
+
+    def fake_show(widget):
+        seen["pos"] = widget.pos()
+        orig_show(widget)
+
+    monkeypatch.setattr(app_pages.QFrame, "show", fake_show)
+    try:
+        combo.showPopup()
+        pop = combo._popup
+        assert pop is not None
+        assert "pos" in seen, "弹层 show 没走到"
+        assert seen["pos"] == pop.pos(), \
+            "show 时位置必须已是最终位置(不能展示后再 move)"
+        combo.hidePopup()
+    finally:
+        combo.close()
+
+
+def test_packaged_app_only_skips_login_by_explicit_flag(monkeypatch):
+    """★ 打包版只能靠 --no-login 跳过登录(用户 2026-12-11):
+
+    2.0.58 出现过一次"没弹登录直接进主界面"。打包版不能再受用户机器上残留的
+    测试环境变量影响, 只认显式命令行参数; 跳过/登录结果都会写日志。
+    """
+    import gui.main as m
+    monkeypatch.setenv("AUTOTEST_SKIP_LOGIN", "1")
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "1")
+    monkeypatch.setattr(m.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(m.sys, "argv", ["AutoTest.exe"])
+    assert m._login_skip_reason() == "", "打包版不能被环境变量绕过登录"
+    monkeypatch.setattr(m.sys, "argv", ["AutoTest.exe", "--no-login"])
+    assert "--no-login" in m._login_skip_reason(), "显式参数仍可用于冒烟"
+    # 源码运行(开发/测试)保留环境变量跳过
+    monkeypatch.delattr(m.sys, "frozen", raising=False)
+    monkeypatch.setattr(m.sys, "argv", ["main.py"])
+    assert "AUTOTEST_SKIP_LOGIN" in m._login_skip_reason()
+
+
 def test_log_handler_detached_on_close(qapp, monkeypatch, tmp_path):
     """关窗后日志不再往界面发 —— 后台线程晚到的日志 emit 到已销毁窗口会闪退。"""
     import logging
@@ -3221,13 +3271,11 @@ def test_name_save_not_duplicated_by_two_signals(qapp, monkeypatch, tmp_path, fa
         w.close()
 
 
-def test_hint_lines_own_row_and_do_not_widen_window(qapp, monkeypatch, tmp_path):
-    """★ 三条提示合并成**独立的一行**(位于工具栏下方, 不挂在组件右边):
+def test_hint_row_hidden_and_texts_go_to_run_log(qapp, monkeypatch, tmp_path):
+    """★ 用户 2026-12-11: 顶部三条提示(用例/运行状态/环境)不再显示在界面上,
+    文字变化统一写进运行日志, 省出的高度留给用例步骤区域。
 
-      · file_label(未选中用例) / status_label(就绪) / env_status(配置提示)
-        用户 2026-11-06 要求合并成一行, 省两行高度;
-      · 但不能和工具栏/环境条里的组件同行 —— 长文本会把那一行撑宽、窗口跟着变大
-        (用户两次反馈)。
+    仍要保证: 长提示文本不会把窗口撑宽(标签保留 Ignored 策略 + 自动换行)。
     """
     from PySide6.QtCore import Qt as _Qt
     import gui.main_window as mw
@@ -3239,34 +3287,29 @@ def test_hint_lines_own_row_and_do_not_widen_window(qapp, monkeypatch, tmp_path)
     w.show()
     try:
         qapp.processEvents()
+        # ① 提示行隐藏(窗口已显示, 它仍然不可见)
+        assert not w.hint_row.isVisible(), "顶部提示行不该再占界面"
         long_path = ("D:/claude_test/Auto_test/reports/涂鸦智能T4/"
                      "全局清扫_20260924_103000/全局清扫_执行报告_20260924_103000.xlsx")
-        for label, neighbor, msg, centered in (
-                (w.status_label, w.run_btn, f"报告已生成(部分执行): {long_path}", True),
-                (w.env_status, w.device_combo,
-                 f"配置已保存: target_device = {long_path}", False)):
-            # ① 位置: 不与组件同行(同行=会被长文本撑宽)
-            assert label.parent() is not neighbor.parent(), \
-                f"提示不能和组件挤在同一行: {msg[:12]}"
-            # ② 不参与宽度决策
-            assert label.wordWrap(), "提示要能自动换行"
-            assert label.sizePolicy().horizontalPolicy() == mw.QSizePolicy.Ignored, \
-                "提示的水平策略必须是 Ignored(否则长文本仍会撑宽窗口)"
-            # ③ 关键断言: 塞一条超长提示, 窗口最小宽度不能变大
-            w.status_label.setText("")
-            w.env_status.setText("")
-            qapp.processEvents()
-            base = w.minimumSizeHint().width()
-            label.setText(msg)
-            qapp.processEvents()
-            assert w.minimumSizeHint().width() <= base + 2, \
-                f"长提示把窗口撑宽了({msg[:12]}...): {base} → {w.minimumSizeHint().width()}"
-        # ④ 三条提示合并到同一行(用户 2026-11-06): 用例状态 | 运行状态 | 环境提示
-        assert (w.file_label.parent() is w.status_label.parent()
-                is w.env_status.parent()), "三条提示应在同一行"
+        # ② 提示文字写进运行日志
+        w.log_view.clear()
+        w.status_label.setText(f"报告已生成(部分执行): {long_path}")
+        w.env_status.setText(f"配置已保存: target_device = {long_path}")
+        qapp.processEvents()
+        log_text = w.log_view.toPlainText()
+        assert "报告已生成(部分执行)" in log_text, "运行状态提示要进运行日志"
+        assert "配置已保存: target_device" in log_text, "环境提示要进运行日志"
+        # ③ 长提示不撑宽窗口
+        base = w.minimumSizeHint().width()
+        w.status_label.setText(f"报告已生成(部分执行): {long_path} 再加长" * 3)
+        qapp.processEvents()
+        assert w.minimumSizeHint().width() <= base + 2, "长提示不能把窗口撑宽"
         for lbl in (w.file_label, w.status_label, w.env_status):
             assert lbl.wordWrap() and lbl.sizePolicy().horizontalPolicy() == mw.QSizePolicy.Ignored
-        assert w.status_label.alignment() & _Qt.AlignHCenter, "运行状态在整行居中"
+        # ④ 三条提示仍在同一隐藏容器里(保留原有对齐/顺序)
+        assert (w.file_label.parent() is w.status_label.parent()
+                is w.env_status.parent()), "三条提示应在同一容器"
+        assert w.status_label.alignment() & _Qt.AlignHCenter, "运行状态居中"
         assert not (w.file_label.alignment() & _Qt.AlignHCenter), "用例状态左对齐"
         assert w.env_status.alignment() & _Qt.AlignRight, "环境提示靠右"
     finally:
