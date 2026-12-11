@@ -722,6 +722,61 @@ def test_cleanup_update_leftovers_at_startup_is_conservative(tmp_path):
     assert bootstrap.cleanup_update_leftovers(app_dir=str(tmp_path)) == []
 
 
+def _write_pending_pkg(tmp_path, version="9.9"):
+    """造一个只含 VERSION 的 zip + 配套状态文件(启动清理只读 zip 里的版本号)"""
+    import zipfile
+    from core import updater
+    with zipfile.ZipFile(tmp_path / updater.LOCAL_PKG, "w") as z:
+        z.writestr("_internal/VERSION", version + "\n")
+    assert updater.write_update_state(version, "sha-x", app_dir=str(tmp_path))
+    return tmp_path / updater.LOCAL_PKG
+
+
+def test_cleanup_keeps_verified_package_pending_install(tmp_path):
+    """★ 更新失败后保留的包, 不能在下次启动时被清理掉(用户 2026-12-10)。
+
+    否则"更新失败保留安装包"就形同虚设 —— 重启一次就没了, 又得重下 400MB。
+    """
+    from core import bootstrap, updater
+    pkg = _write_pending_pkg(tmp_path)
+    cleaned = bootstrap.cleanup_update_leftovers(app_dir=str(tmp_path))
+    assert pkg.exists(), "启动清理删掉了待安装的更新包"
+    assert updater.read_update_state(app_dir=str(tmp_path)), "待安装状态被清了"
+    assert updater.LOCAL_PKG not in cleaned
+
+
+def test_cleanup_drops_stale_state_without_package(tmp_path):
+    """状态文件在、包没了(被手工删/下载中断) -> 状态也清掉, 不留下"假待安装"。"""
+    from core import bootstrap, updater
+    assert updater.write_update_state("9.9", "x", app_dir=str(tmp_path))
+    bootstrap.cleanup_update_leftovers(app_dir=str(tmp_path))
+    assert updater.read_update_state(app_dir=str(tmp_path)) == {}
+
+
+def test_cleanup_keeps_state_when_pkg_unreadable(tmp_path):
+    """zip 暂时读不出(杀软锁定)时, 不能把待安装状态和包一起清掉."""
+    from core import bootstrap, updater
+    (tmp_path / updater.LOCAL_PKG).write_bytes(b"locked-not-a-zip")
+    assert updater.write_update_state("9.9", "x", app_dir=str(tmp_path))
+    bootstrap.cleanup_update_leftovers(app_dir=str(tmp_path))
+    assert updater.read_update_state(app_dir=str(tmp_path)), \
+        "读包失败时把待安装状态删了"
+    assert (tmp_path / updater.LOCAL_PKG).exists(), "读包失败时把包删了"
+
+
+def test_cleanup_old_backup_keeps_pending_package(tmp_path):
+    """跑稳后的延迟清理同样不能删待安装的包(只清解压暂存/替换脚本)。"""
+    from core import bootstrap, updater
+    pkg = _write_pending_pkg(tmp_path)
+    (tmp_path / "_update_extracted").mkdir()
+    (tmp_path / "_update.bat").write_text("@echo off", encoding="utf-8")
+    bootstrap.cleanup_old_backup(app_dir=str(tmp_path))
+    assert pkg.exists(), "延迟清理删掉了待安装的更新包"
+    # 解压暂存也保留(可能正被重装线程使用; 失败时 bat 会清掉它)
+    assert (tmp_path / "_update_extracted").exists()
+    assert not (tmp_path / "_update.bat").exists()
+
+
 def test_cleanup_old_backup_runs_late(tmp_path):
     """跑稳之后(与关窗时)才收旧程序备份与替换脚本残渣 —— 那一刻才谈得上"更新成功" """
     from core import bootstrap
@@ -953,6 +1008,240 @@ def test_download_worker_reports_sha_mismatch(monkeypatch, tmp_path):
     assert results and results[0][0] == "" and "校验失败" in results[0][1]
     assert removed, "坏包没被删除"
 
+
+
+def test_download_done_restores_window_when_later(win, monkeypatch, tmp_path):
+    """下载完成点「稍后」要恢复主界面(下载期间主界面是隐藏的)."""
+    bat = tmp_path / "_update.bat"
+    bat.write_text("@echo off", encoding="utf-8")
+    win._update_target_version = "9.9"
+    monkeypatch.setattr(win, "_update_message", lambda *a, **k: "稍后")
+    win.hide()
+    win._on_download_done(str(bat), "")
+    assert win.isVisible()
+    win._update_bat_path = ""
+
+
+def test_download_error_restores_window(win, monkeypatch):
+    monkeypatch.setattr(win, "_update_message", lambda *a, **k: "知道了")
+    win.hide()
+    win._on_download_done("", "下载失败")
+    assert win.isVisible()
+
+
+def test_ota_only_hides_window_and_restores(win, qapp):
+    """OTA 下载期间隐藏主界面, 且关掉"最后窗口关闭即退出"(否则进度卡一关就退)."""
+    from gui.update_ui import enter_ota_only, leave_ota_only
+    win.show()
+    try:
+        enter_ota_only(win)
+        assert not win.isVisible()
+        assert qapp.quitOnLastWindowClosed() is False
+    finally:
+        leave_ota_only(win)
+    assert win.isVisible() and qapp.quitOnLastWindowClosed() is True
+
+
+def test_card_messagebox_keeps_yes_no_semantics(monkeypatch):
+    """卡片兼容层必须保持 QMessageBox.question 的返回值语义."""
+    import gui.card_messagebox as cm
+
+    # conftest 的 autouse 把 question 统一 mock 成 Yes; 这里恢复真实实现
+    monkeypatch.setattr(cm.QMessageBox, "question",
+                        staticmethod(cm._question_impl))
+    monkeypatch.setattr(cm.QMessageBox, "warning",
+                        staticmethod(cm._message_impl))
+    monkeypatch.setattr(cm, "card_message", lambda *a, **k: "否")
+    assert cm.QMessageBox.question(
+        None, "t", "b", cm.QMessageBox.Yes | cm.QMessageBox.No,
+        cm.QMessageBox.No) == cm.QMessageBox.No
+    # 不传 buttons 时与原 QMessageBox 一致: Yes/No
+    monkeypatch.setattr(cm, "card_message", lambda *a, **k: "是")
+    assert cm.QMessageBox.question(None, "t", "b") == cm.QMessageBox.Yes
+    # warning 被用作确认框时也要返回选择结果
+    monkeypatch.setattr(cm, "card_message", lambda *a, **k: "否")
+    assert cm.QMessageBox.warning(
+        None, "t", "b", cm.QMessageBox.Yes | cm.QMessageBox.No,
+        cm.QMessageBox.No) == cm.QMessageBox.No
+
+
+def test_card_dialog_is_frameless(qapp):
+    from PySide6.QtCore import Qt
+    from gui.card_dialog import CardDialog
+    dlg = CardDialog(None, title="测试")
+    assert dlg.windowFlags() & Qt.FramelessWindowHint
+    assert dlg.testAttribute(Qt.WA_TranslucentBackground)
+    assert dlg.card.objectName() == "cardDialogCard"
+    dlg.close()
+
+
+def test_update_progress_dialog_shows_percent(qapp):
+    """OTA 进度卡片: 有总大小显示百分比, 解压阶段显示滚动条和状态。"""
+    from gui.update_ui import UpdateProgressDialog
+    dlg = UpdateProgressDialog(None, "2.0.59")
+    dlg.update(5 << 20, 10 << 20, "1.0 MB/s")
+    assert dlg.bar.maximum() == 100 and dlg.bar.value() == 50
+    assert "50%" in dlg.detail.text()
+    dlg.update(0, 0, "正在解压更新包…")
+    assert dlg.bar.maximum() == 0
+    assert "解压" in dlg.status.text()
+    dlg.close()
+
+
+def test_local_package_worker_skips_download(monkeypatch, tmp_path):
+    """本地已有校验过的包时: 不再下载, 直接解压并生成替换脚本, 并写下待安装状态。"""
+    import zipfile
+    import gui.main_window as mw
+    from core import updater
+
+    pkg = tmp_path / updater.LOCAL_PKG
+    with zipfile.ZipFile(pkg, "w") as z:
+        z.writestr("AutoTest.exe", b"MZ" + b"x" * 2048)
+        z.writestr("_internal/_pad.bin", os.urandom(1 << 20))
+        z.writestr("_internal/VERSION", "2.0\n")
+        for r in updater._SPOT_RESOURCES:
+            z.writestr(r, b"x" * 1024)
+
+    def no_download(*a, **k):
+        raise AssertionError("本地包模式不该再走网络下载")
+
+    monkeypatch.setattr(updater, "download", no_download)
+    monkeypatch.setattr(updater, "verify_sha256", lambda f, s: True)
+    seen = {}
+    monkeypatch.setattr(updater, "extract_update",
+                        lambda z, d: seen.setdefault("extract", (z, d)) or d)
+    monkeypatch.setattr(updater, "generate_update_bat",
+                        lambda *a, **k: str(tmp_path / "_update.bat"))
+    monkeypatch.setattr("core.driver.DATA_DIR", str(tmp_path), raising=False)
+
+    th = mw.UpdateDownloadThread(
+        {"update": {}},
+        updater.VersionInfo(version="2.0", sha256="sha-x"),
+        None, pkg_path=str(pkg))
+    results = []
+    th.done.connect(lambda bat, err: results.append((bat, err)))
+    th.run()
+    assert results == [(str(tmp_path / "_update.bat"), "")], results
+    assert str(seen["extract"][0]) == str(pkg)
+    st = updater.local_ready_update(current="1.0", app_dir=str(tmp_path))
+    assert st["version"] == "2.0", "本地包没有写成待安装状态"
+
+
+class _LocalPkgWin:
+    """prompt_local_update 的最小宿主(不建真窗口)"""
+
+    def __init__(self, picked):
+        self.picked = picked
+        self.msgs = []
+        self.status = []
+        self._update_prompt_open = False
+        self._ready_prompted_version = ""
+
+    def _update_message(self, *a, **k):
+        self.msgs.append((a, k))
+        return self.picked
+
+    def _set_status(self, msg):
+        self.status.append(msg)
+
+
+def test_update_prompts_deferred_while_test_running(monkeypatch):
+    """★ 正在跑用例时不弹 OTA 提示(用户 2026-12-10)。"""
+    from gui import dialogs
+    from core import updater
+    win = _LocalPkgWin("重新安装")
+    win.worker = object()
+
+    res = updater.CheckResult("has_update", "x",
+                              updater.VersionInfo(version="9.9"))
+    assert dialogs.prompt_update(win, res, False) is True
+    assert dialogs.prompt_local_update(win, manual=True) is True
+    assert win.msgs == [], "用例执行中仍弹了更新窗"
+
+
+def test_postpone_if_busy_stores_ready_update():
+    from gui.update_ui import postpone_if_busy
+
+    class W:
+        worker = object()
+        _update_target_version = "9.9"
+
+        def isHidden(self):
+            return False
+
+    w = W()
+    assert postpone_if_busy(w, "C:/x/_update.bat", "") is True
+    assert w._update_bat_path.endswith("_update.bat")
+    assert w._update_ready_version == "9.9"
+
+    class Idle:
+        worker = None
+
+    assert postpone_if_busy(Idle(), "C:/x/_update.bat", "") is False
+
+
+def test_pause_for_test_closes_progress_card():
+    from gui.update_ui import pause_for_test
+
+    class D:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class W:
+        pass
+
+    w = W()
+    d = D()
+    w._update_progress = d
+    pause_for_test(w)
+    assert w._update_progress is None and d.closed
+
+
+def test_prompt_local_update_upgrade(monkeypatch):
+    from gui import dialogs
+    from core import updater
+    monkeypatch.setattr(updater, "local_ready_update",
+                        lambda *a, **k: {"version": "9.9", "sha256": "x",
+                                         "zip_path": "z.zip"})
+    started = {}
+    monkeypatch.setattr(dialogs, "_start_local_update",
+                        lambda win, st: started.update(st))
+    win = _LocalPkgWin("重新安装")
+    assert dialogs.prompt_local_update(win, manual=True) is True
+    assert started.get("version") == "9.9"
+    assert win.msgs, "没有弹窗让用户选择"
+
+
+def test_prompt_local_update_delete(monkeypatch):
+    from gui import dialogs
+    from core import updater
+    monkeypatch.setattr(updater, "local_ready_update",
+                        lambda *a, **k: {"version": "9.9", "sha256": "x",
+                                         "zip_path": "z.zip"})
+    monkeypatch.setattr(updater, "discard_local_update",
+                        lambda *a, **k: [updater.LOCAL_PKG])
+    win = _LocalPkgWin("删除安装包")
+    assert dialogs.prompt_local_update(win, manual=True) is False
+    assert win.status == ["已删除本地更新包"]
+
+
+def test_prompt_local_update_keeps_old_pkg_when_remote_is_newer(monkeypatch):
+    """远程更新时保留本地旧包: 新包下载失败的话它还能离线重试."""
+    from gui import dialogs
+    from core import updater
+    monkeypatch.setattr(updater, "local_ready_update",
+                        lambda *a, **k: {"version": "9.9", "sha256": "x",
+                                         "zip_path": "z.zip"})
+    discarded = []
+    monkeypatch.setattr(updater, "discard_local_update",
+                        lambda *a, **k: discarded.append(True) or [])
+    win = _LocalPkgWin("重新安装")
+    assert dialogs.prompt_local_update(win, manual=True,
+                                       remote_version="10.0") is False
+    assert not discarded, "新包还没下载成功就删了旧包"
+    assert win.msgs == [], "过期的本地包不该弹窗"
 
 
 def test_all_bat_files_use_crlf():

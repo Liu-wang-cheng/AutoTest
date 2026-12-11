@@ -24,11 +24,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox,
                                 QDialogButtonBox, QFileDialog, QFormLayout,
                                 QFrame, QHBoxLayout, QHeaderView, QLabel,
                                 QLineEdit, QListWidget, QListWidgetItem, QMenu,
-                                QMessageBox, QPushButton, QScrollArea, QStyle,
-                                QStyledItemDelegate, QStyleOptionHeader,
+                                QPushButton, QScrollArea, QSizePolicy,
+                                QStyle, QStyledItemDelegate, QStyleOptionHeader,
                                 QStyleOptionViewItem, QTabWidget,
                                 QTableWidget, QTableWidgetItem, QTextEdit,
                                 QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 
 from core.apos import (ai_prd, catalog, embedding, faults,
                        hs4_config, prd_memory, scanner, seed_review,
@@ -655,6 +656,30 @@ class _WrapItemEditor(QTextEdit):
         super().keyPressEvent(ev)
 
 
+class _HintLabel(QLabel):
+    """内容为空时自动隐藏, 不占高度。
+
+    ★ 用户 2026-12-10: 灯显语音页底部堆了「未触发 / — / 未加载配置…」好几行
+      占位提示, 加上运行日志显得很杂。空提示直接收起, 有结果时再出现。
+    """
+
+    def __init__(self, text="", parent=None, auto_show=True, on_change=None):
+        super().__init__(text, parent)
+        self._auto_show = auto_show
+        self._on_change = on_change
+        if auto_show:
+            self.setVisible(bool(str(text or "").strip()))
+        else:
+            self.hide()      # 内部标签不进布局, 必须显式隐藏, 否则会浮在左上角
+
+    def setText(self, text):
+        super().setText(text)
+        if self._auto_show:
+            self.setVisible(bool(str(text or "").strip()))
+        if self._on_change is not None:
+            self._on_change()
+
+
 class _BilingualPopupDelegate(QStyledItemDelegate):
     """下拉弹层显示「中文（英文事件名）」, 输入框只显示中文(用户 2026-11-27)。"""
 
@@ -1184,7 +1209,9 @@ class DevicePage(QWidget):
         v = QVBoxLayout(parent)
         # 与设备参数页保持同样的左右留白, 否则文字/表格贴在窗口边缘像被裁掉
         v.setContentsMargins(14, 8, 14, 0)
-        v.setSpacing(7)
+        # 纵向间距收紧(用户 2026-12-10): 顶部输入区与列表之间别留太大空白,
+        # 多出来的高度交给「PRD事件解析列表」
+        v.setSpacing(5)
         # 与续航/循环清扫页一致的大标题(用户 2026-11-27)
         head = QHBoxLayout()
         head.setSpacing(12)
@@ -1219,7 +1246,6 @@ class DevicePage(QWidget):
         pick_btn.clicked.connect(self._simulate_picked_fault)
         pick_row.addWidget(pick_btn)
         pick_btn.setMinimumWidth(pick_btn.sizeHint().width())
-        v.addWidget(pick_host)
 
         # AP 方案配置 + 触发所选事件
         top_host = QWidget()
@@ -1261,7 +1287,6 @@ class DevicePage(QWidget):
         for b in (cfg_btn, trig_btn):
             b.setMinimumWidth(b.sizeHint().width())
         top_row.addStretch(1)      # 全部靠左(用户 2026-11-27)
-        v.addWidget(top_host)
 
         # PRD 解析单独一行(用户 2026-11-12)
         prd_host = QWidget()
@@ -1297,7 +1322,16 @@ class DevicePage(QWidget):
                   self.fault_prd_ai_btn):
             b.setMinimumWidth(b.sizeHint().width())
         prd_row.addStretch(1)      # 全部靠左(用户 2026-11-27)
-        v.addWidget(prd_host)
+        # ★ 常用故障 / AP 方案 / PRD 是同一组输入区: 行距收紧(用户 2026-12-10),
+        #   腾出的高度让下面的「PRD事件解析列表」在大屏幕上占得更多
+        head_rows = QWidget()
+        hr = QVBoxLayout(head_rows)
+        hr.setContentsMargins(0, 0, 0, 0)
+        hr.setSpacing(2)
+        hr.addWidget(pick_host)
+        hr.addWidget(top_host)
+        hr.addWidget(prd_host)
+        v.addWidget(head_rows)
 
         # 操作行: 批量测试 / 导出报告放在一起(用户 2026-11-12)
         act_host = QWidget()
@@ -1445,24 +1479,32 @@ class DevicePage(QWidget):
         # 表格占满剩余高度(用户 2026-11-12)
         v.addWidget(self.fault_prd_table, 1)
         # 结果信息与日志一起放在最下方(用户 2026-11-12)
-        self.fault_verdict = QLabel("未加载事件配置：只显示实测值")
-        self.fault_verdict.setStyleSheet("color:#94a3b8;font-size:12px;")
-        self.fault_verdict.setWordWrap(True)
-        v.addWidget(self.fault_verdict)
-        self.fault_hs4_note = QLabel("")
+        # ★ 页面上只保留「测试结果」和「运行日志」两个显示区(用户 2026-12-10):
+        #   状态/判定/实测值仍分别放在下面三个内部标签里(逻辑和测试都不动),
+        #   但不再各自占一行, 由 _refresh_result_summary 合成到 fault_summary。
+        self.fault_verdict = _HintLabel("", self, auto_show=False,
+                                        on_change=self._refresh_result_summary)
+        self.fault_hs4_note = QLabel("", self)   # 清单对照与实测值重复, 不显示
         self.fault_hs4_note.setWordWrap(True)
-        self.fault_hs4_note.setStyleSheet("color:#64748b;font-size:11px;")
-        v.addWidget(self.fault_hs4_note)
-        self.fault_status = QLabel("未触发")
+        self.fault_hs4_note.setVisible(False)
+        self.fault_status = _HintLabel("", self, auto_show=False,
+                                       on_change=self._refresh_result_summary)
         self.fault_status.setWordWrap(True)
-        self.fault_status.setStyleSheet("color:#475569;font-size:12px;")
-        v.addWidget(self.fault_status)
-        self.fault_result = QLabel("—")
+        self.fault_result = _HintLabel("", self, auto_show=False,
+                                       on_change=self._refresh_result_summary)
         self.fault_result.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.fault_result.setWordWrap(True)
-        self.fault_result.setStyleSheet(
-            "font-size:13px;font-weight:600;color:#1e293b;")
-        v.addWidget(self.fault_result)
+        self.fault_summary = QLabel("测试结果")
+        self.fault_summary.setTextFormat(Qt.RichText)
+        # 结果压缩成一行(用户 2026-12-10); 太长时看 tooltip
+        self.fault_summary.setWordWrap(False)
+        # 单行不参与窗口最小宽度决策: 内容超长时由布局裁切, 完整内容看 tooltip
+        self.fault_summary.setMinimumWidth(0)
+        self.fault_summary.setSizePolicy(QSizePolicy.Ignored,
+                                         QSizePolicy.Preferred)
+        self.fault_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.fault_summary.setStyleSheet("font-size:12px;color:#1e293b;")
+        v.addWidget(self.fault_summary)
         # 日志放最下方(用户 2026-11-12), 表格占满中间剩余空间
         self.fault_log = QTextEdit()
         self.fault_log.setReadOnly(True)
@@ -1498,10 +1540,9 @@ class DevicePage(QWidget):
                 self._robot_cfg_cached = True
                 self._refresh_fault_event_combo()
                 self._show_file_hint(self.fault_cfg_label, "机器人配置缓存")
-                self.fault_verdict.setText(
-                    "已加载机器人事件库缓存（%d 个事件）" % len(cached))
-                self.fault_verdict.setStyleSheet(
-                    "color:#64748b;font-size:12px;")
+                self._fault_log_line(
+                    "已加载机器人事件库缓存（%d 个事件）" % len(cached),
+                    "#64748b")
         # ★ PRD/HS4 加载是启动最重的一步(Excel + 模糊匹配): 先让主窗口显示,
         #   再延迟加载, 登录后进入工具更快(用户 2026-12-10)
         self._prd_loaded = False
@@ -3020,8 +3061,8 @@ class DevicePage(QWidget):
     _DESTRUCTIVE_EVENTS = {
         "shutdown", "power_off", "low_bat_poweroff", "bat_need_poweroff",
     }
-    #: 批量测试事件间隔: 等设备日志刷完再触发下一条(用户 2026-11-16)
-    _BATCH_GAP_MS = 2500
+    #: 批量测试事件间隔: 等设备日志刷完再触发下一条(用户 2026-12-10 改为 3 秒)
+    _BATCH_GAP_MS = 3000
 
     #: 这些场景语义唯一, 候选只保留目标事件, 不再混入同类事件
     _EXCLUSIVE_SCENARIO_KEYWORDS = {
@@ -4281,10 +4322,11 @@ class DevicePage(QWidget):
             # 状态栏只留一句短的, 详细数量放在判定行, 不再重复两遍
             self.fault_status.setText("AP 配置已加载")
             self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")
-        self.fault_verdict.setText(
+        # 配置来源/数量是说明性信息, 写进运行日志即可, 不再占一行灰色提示
+        # (用户 2026-12-10: 页面提示太多, 灰字统一挪到日志)
+        self._fault_log_line(
             f"已加载 AP 平台方案配置（{len(expect)} 个事件）："
-            "配置里没有的事件会标为「未配置」")
-        self.fault_verdict.setStyleSheet("color:#64748b;font-size:12px;")
+            "配置里没有的事件会标为「未配置」", "#64748b")
         return True
 
     def _triggerable_expect_items(self):
@@ -4367,13 +4409,11 @@ class DevicePage(QWidget):
         self.fault_cfg_label.setToolTip(
             "%s\n/oem/bin/app/config/onboard_ui.json" % ip)
         self._refresh_fault_event_combo()
-        self.fault_status.setText(
-            "已从机器人加载灯显语音配置（%d 个事件）" % len(expect))
-        self.fault_status.setStyleSheet("color:#16a34a;font-size:12px;")
-        self.fault_verdict.setText(
+        # ★ 配置来源/数量写进运行日志: 原来 fault_status 和 fault_verdict 各写一遍,
+        #   两条几乎一样的提示(用户 2026-12-10)
+        self._fault_log_line(
             "已加载机器人内部灯显语音配置（%d 个事件）；"
-            "PRD 解析结果仍优先" % len(expect))
-        self.fault_verdict.setStyleSheet("color:#64748b;font-size:12px;")
+            "PRD 解析结果仍优先" % len(expect), "#64748b")
         # 写入本机事件库: 下次未连接/重启后也能识别这些事件(测试环境不落盘)
         info = self._device_info or {}
         if _is_pytest():
@@ -4498,7 +4538,7 @@ class DevicePage(QWidget):
         event = self._current_fault_event()
         self._trigger_event(event, faults.event_name(event, self._fault_expect))
 
-    def _trigger_event(self, event, label="", then=None, fast=False,
+    def _trigger_event(self, event, label="", then=None, fast=True,
                        prd_row=None):
         """按事件名触发：主题由工具自动判断(用户 2026-11-11)。返回是否发出。"""
         event = str(event or "").strip()
@@ -4549,6 +4589,8 @@ class DevicePage(QWidget):
                     "color:#b45309;font-size:12px;")
             return False
         t0 = time.time()
+        # 新一轮触发: 清掉上一条的判定/实测, 结果区只显示本条的进度
+        self.fault_verdict.setText(""); self.fault_result.setText("")
         # ★ 发送放到后台线程: AposSdkSendEvent 在通道断开/网络抖动时会阻塞
         #   数秒, 原来直接在 UI 线程调用, 点"触发"就会卡住无响应(用户 2026-11-16)。
         self.fault_status.setText(f"正在发送：{label}…")
@@ -4591,14 +4633,12 @@ class DevicePage(QWidget):
                 got = self._show_event_result(
                     event, label, t0, allow_retry=True, prd_row=prd_row)
                 exp_item = self._expected_for(event, prd_row=prd_row)
-                need_code = bool(str(exp_item.get("code") or ""))
-                got_code = bool(getattr(self, "_last_event_res", {}).get("code"))
-                need_led = bool((exp_item or {}).get("led"))
-                got_led = bool((getattr(self, "_last_event_res", {}) or {})
-                               .get("led"))
-                retry = self._batch is not None and (
-                    not got or (need_code and not got_code)
-                    or (need_led and not got_led))
+                last_res = getattr(self, "_last_event_res", {}) or {}
+                # ★ 未捕获到任何值, 或缺语音/灯显/故障码: 批量里补发一次再读
+                #   (用户 2026-12-10: 未捕获或缺失的灯显/语音要再补发一次)
+                retry = (self._batch is not None
+                         and self._fault_response_missing(
+                             last_res, exp_item, prd_row))
                 if retry and not self._stream_ready():
                     # ★ 触发后推送通道断了: 这次"未捕获"不可信, 撤销结果,
                     #   等通道恢复后重测本条(不推进 idx, 不算失败)。
@@ -4612,7 +4652,7 @@ class DevicePage(QWidget):
                     # 批量补一次: 无响应或语音/灯显到了但故障码没到。
                     # 有些事件第一次会被状态忽略, 或故障码日志晚于语音。
                     self._fault_log_line(
-                        f"{label}：{'未捕获' if not got else '故障码未捕获'}，"
+                        f"{label}：{'未捕获' if not got else '语音/灯显/故障码缺失'}，"
                         "重发一次并补读", "#b45309")
 
                     def resent(_ok, _ts=0.0):
@@ -4631,11 +4671,12 @@ class DevicePage(QWidget):
             if fast:
                 # ★ 设备调试日志是成批下发的: 同一事件的 beep/LED 行可能比
                 #   Recv 行晚 3~6 秒才到(用户 2026-11-17 实测)。
-                #   按"期望的语音/灯显都到齐"提前结束, 没到齐就等到 7 秒。
+                #   按"期望的语音/灯显都到齐"提前结束, 没到齐最多等到 10 秒
+                #   (用户 2026-12-10)。
                 exp_item = self._expected_for(event, prd_row=prd_row)
                 want_beep = bool(str((exp_item or {}).get("sound") or ""))
                 # 语音文件在机器人上缺失时不用等语音(等也等不到), 直接等
-                # 灯显/故障码, 否则 100+ 条要白等 7 秒(用户 2026-11-17 ZY2L)
+                # 灯显/故障码, 否则 100+ 条要白等 10 秒(用户 2026-11-17 ZY2L)
                 qid = str((prd_row or {}).get("qid") or "")
                 if want_beep and qid:
                     for miss in ((self._voice_check_result or {})
@@ -4645,7 +4686,7 @@ class DevicePage(QWidget):
                             break
                 want_led = bool((exp_item or {}).get("led"))
                 want_code = bool(str((exp_item or {}).get("code") or ""))
-                deadline = sent_at + 7.0
+                deadline = sent_at + 10.0
                 stable_at = [None]
 
                 def poll():
@@ -4760,6 +4801,7 @@ class DevicePage(QWidget):
             self._warn_not_connected()
             return
         t0 = time.time()
+        self.fault_verdict.setText(""); self.fault_result.setText("")
         self.fault_status.setText(f"正在发送：{item['name']}…")
         self.fault_status.setStyleSheet("color:#b45309;font-size:12px;")
 
@@ -4798,6 +4840,68 @@ class DevicePage(QWidget):
         self._fault_log_hist = []
         if hasattr(self, "fault_log"):
             self.fault_log.clear()
+
+    def _refresh_result_summary(self):
+        """把状态/判定/实测值合成到唯一的「测试结果」显示区。"""
+        label = getattr(self, "fault_summary", None)
+        if label is None:
+            return                  # 三个内部标签先于 fault_summary 创建
+        import html
+        status = self.fault_status.text().strip()
+        # 连接状态导航条上已有, 不往测试结果里塞(用户 2026-12-10)
+        if status.startswith(("已连接", "正在连接", "未连接")):
+            status = ""
+        verdict = self.fault_verdict.text().strip()
+        result = self.fault_result.text().strip()
+        # 已经有判定/实测值时, “已触发…解析完成”这类进度不再重复占位
+        if (status and (verdict or result)
+                and not any(k in status for k in ("失败", "错误", "断开"))):
+            status = ""
+        segs = []
+        plain = []
+        if status:
+            if any(k in status for k in ("失败", "错误", "断开")):
+                color = "#dc2626"
+            elif status.startswith(("已触发", "解析完成", "已加载")):
+                color = "#16a34a"
+            else:
+                color = "#b45309"
+            segs.append(f'<span style="color:{color}">{html.escape(status)}</span>')
+            plain.append(status)
+        if verdict:
+            if verdict.startswith("✓"):
+                color = "#16a34a"
+            elif verdict.startswith("✗"):
+                color = "#dc2626"
+            else:
+                color = "#64748b"
+            segs.append(f'<b style="color:{color}">{html.escape(verdict)}</b>')
+            plain.append(verdict)
+        if result:
+            # 关键值标色(用户 2026-12-10): 正常实测值蓝色加粗; 未配置/未捕获
+            # 标琥珀色; 没有故障码用灰色 —— 一行里也能一眼看出哪项有问题
+            for seg in result.split(" · "):
+                name, _sp, val = seg.partition(" ")
+                if not val:
+                    val, name = name, ""
+                if "未配置" in val or "未捕获" in val:
+                    color = "#b45309"
+                elif val.strip() in ("—", "-", ""):
+                    color = "#94a3b8"
+                else:
+                    color = "#1d4ed8"
+                prefix = (f'<span style="color:#64748b">{html.escape(name)}</span> '
+                          if name else "")
+                segs.append(prefix + f'<b style="color:{color}">'
+                           f'{html.escape(val)}</b>')
+            plain.append(result)
+        if segs:
+            text = ('<span style="color:#1e293b;font-weight:700">测试结果</span>　'
+                    + ' <span style="color:#cbd5e1">·</span> '.join(segs))
+        else:
+            text = "测试结果"
+        label.setText(text)
+        label.setToolTip(" · ".join(plain) if plain else "")
 
     def _fault_log_add(self, html):
         """追加一行日志, 默认滚到最新; 用户手动滚动时保留用户位置。
@@ -4897,14 +5001,16 @@ class DevicePage(QWidget):
         sound_cfg = bool(exp_item.get("sound"))
         led_cfg = bool(exp_item.get("led"))
         has_any_cfg = bool(self._fault_expect) or bool(self._prd_rows)
-        unset = "AP平台未配置" if (exp_item or has_any_cfg) else "未捕获"
+        # 结果行尽量短(用户 2026-12-10): “语音序号”缩成“语音”, 未配置不再带
+        # “AP平台”前缀 —— 判定行/清单里已经说明了来源
+        unset = "未配置" if (exp_item or has_any_cfg) else "未捕获"
         beep = res.get("beep") or (unset if not sound_cfg else "未捕获")
         led = res.get("led") or {}
         led_text = faults.led_display(led, exp_map) or (
             unset if not led_cfg else "未捕获")
         code = res.get("code") or "—"
         self.fault_result.setText(
-            f"语音序号 {beep} · 灯显 {led_text} · 故障码 {code}")
+            f"语音 {beep} · 灯显 {led_text} · 故障码 {code}")
         evidence = res.get("evidence") or res.get("matched") or []
         if not lines:
             empty_text = ("（没有收到任何设备日志：调试流可能断开/心跳未生效，"
@@ -4939,16 +5045,16 @@ class DevicePage(QWidget):
                 "color:#b45309;font-size:12px;")
         # ★ 按 PRD/事件配置验证: 配置里没有的事件 = 未配置(不算失败)
         if not self._fault_expect and not self._prd_rows:
-            self.fault_verdict.setText("未加载配置：只显示实测值")
+            self.fault_verdict.setText("未加载配置 · 仅实测")
             self.fault_verdict.setStyleSheet("color:#94a3b8;font-size:12px;")
         else:
             cmp = faults.compare(res, exp_map, event)
             if cmp["ok"] is None:
                 # 区分"配置里没有该事件"和"配置里未配置语音/灯显"
                 if cmp.get("expected") is None:
-                    tip = "AP平台未配置该事件（不做判定）"
+                    tip = "事件未配置（不判定）"
                 else:
-                    tip = cmp["problems"][0] + "（不做判定）"
+                    tip = cmp["problems"][0] + "（不判定）"
                 self.fault_verdict.setText(tip)
                 self.fault_verdict.setStyleSheet(
                     "color:#94a3b8;font-size:12px;")
@@ -5650,7 +5756,7 @@ class DevicePage(QWidget):
             self, "批量测试",
             f"将依次触发 {len(items)} 个事件，约 {minutes:.1f} 分钟。\n"
             + check_text +
-            "每条触发后等待日志解析完成，再间隔 2.5 秒触发下一条。\n"
+            "每条触发后等待日志解析完成，再间隔 3 秒触发下一条。\n"
             "期间请保持机器人空闲，是否继续？")
         if ok != QMessageBox.Yes:
             self.fault_batch_btn.setText("批量测试")
@@ -5756,6 +5862,28 @@ class DevicePage(QWidget):
         # 对比验证: 3017 清除状态未见实际效果, 批量不再发送;
         # 日志按本次触发时间截断, 只需留出间隔等日志刷完。
         QTimer.singleShot(self._BATCH_GAP_MS, self._batch_step)
+
+    def _fault_response_missing(self, res, exp_item, prd_row=None):
+        """批量补发判据: 这次响应是否未捕获/缺语音/缺灯显/缺故障码。
+
+        ★ 用户 2026-12-10: 批量里未捕获或语音/灯显缺失时要再补发一次事件。
+        ★ 机器人上本来就没有语音文件的(批量前 SSH 检查出的 missing)不算缺失,
+          否则会为等不到的语音白补发一次。
+        """
+        res = res or {}
+        if not (res.get("beep") or res.get("led") or res.get("code")):
+            return True
+        exp_item = exp_item or {}
+        if str(exp_item.get("sound") or "") and not res.get("beep"):
+            qid = str((prd_row or {}).get("qid") or "")
+            missing = ((self._voice_check_result or {}).get("missing") or [])
+            if not any(qid in (m.get("qids") or []) for m in missing):
+                return True
+        if exp_item.get("led") and not res.get("led"):
+            return True
+        if str(exp_item.get("code") or "") and not res.get("code"):
+            return True
+        return False
 
     def _reset_robot_state(self):
         """批量结束后停止清扫/找桩, 让机器回到空闲。"""

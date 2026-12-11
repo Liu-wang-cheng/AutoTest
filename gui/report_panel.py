@@ -9,8 +9,9 @@ import os
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel,
-                                QListWidget, QMessageBox, QPushButton,
+                                QListWidget, QPushButton,
                                 QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 
 from core.logger import get_logger
 

@@ -12,15 +12,17 @@ from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFormLayout,
                                 QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                 QListWidget, QListWidgetItem, QMenu,
-                                QMessageBox, QPlainTextEdit, QPushButton,
+                                QPlainTextEdit, QPushButton,
                                 QScrollArea, QSpinBox, QTableWidget,
                                 QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 from core import vision
 from core.logger import get_logger
 from gui.step_card import _StepsEditor
 from gui.style import STYLESHEET
 from gui.widgets import (_FitCombo, mouse_xy, CompactSpin, EnableButton,
                          StaticCheckBox, NoWheelComboBox)
+from gui.card_dialog import make_card_dialog
 
 log = get_logger()
 
@@ -61,6 +63,7 @@ class ImageViewDialog(QDialog):
         self._scroll.viewport().installEventFilter(self)
         self._drag_last = None       # 鼠标拖拽平移的上一位置
         self._scroll.viewport().setCursor(Qt.OpenHandCursor)
+        make_card_dialog(self)   # 无外框卡片风格
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -223,6 +226,7 @@ class StatusWordsDialog(QDialog):
         ok.clicked.connect(self._save)
         btns.addWidget(ok)
         lay.addLayout(btns)
+        make_card_dialog(self)   # 无外框卡片风格
 
     def _restore_defaults(self):
         from core.session import (DEFAULT_FAULT_WORDS, DEFAULT_IDLE_WORDS,
@@ -313,6 +317,7 @@ class PreconditionEditDialog(QDialog):
                 self.type_combo.setCurrentIndex(k)
         self.type_combo.currentIndexChanged.connect(self._build_form)
         self._build_form()
+        make_card_dialog(self)   # 无外框卡片风格
 
     def done(self, result):
         # ★ 关闭方式留痕(同 PreconditionsDialog.done): 追"编辑窗自己关闭"的来源
@@ -464,6 +469,7 @@ class PreconditionsDialog(QDialog):
         row.addWidget(ok)
         v.addLayout(row)
         self._render()
+        make_card_dialog(self)   # 无外框卡片风格
 
     def done(self, result):
         # ★ 关闭方式留痕(用户 2026-11-03 反馈"取消勾选一项界面自动关闭"):
@@ -621,6 +627,7 @@ class NewCaseDialog(QDialog):
         btns.addWidget(ok)
         v.addLayout(btns)
         self.name_edit.setFocus()
+        make_card_dialog(self)   # 无外框卡片风格
 
     def values(self):
         return (self.name_edit.text().strip(),
@@ -720,6 +727,7 @@ class BatteryMonitorDialog(QDialog):
         btns.addWidget(cancel)
         btns.addWidget(ok)
         v.addLayout(btns)
+        make_card_dialog(self)   # 无外框卡片风格
 
     def values(self):
         """(是否启用, 里程碑步长 %, 采样间隔 秒, 开始步骤 dict 或 None)"""
@@ -998,6 +1006,7 @@ class TemplateCropDialog(QDialog):
         side.addLayout(btns)
 
         self._refresh()
+        make_card_dialog(self)   # 无外框卡片风格
 
     # ── 状态同步 ──
     def _crop(self):
@@ -1154,6 +1163,147 @@ def remember_update_dismissed(version):
         log.debug(f"[更新] 保存稍后版本失败(忽略): {e}")
 
 
+def dismissed_local_package_version():
+    """用户对「本地已有更新包」点过「稍后」的版本。
+
+    ★ 与正常 OTA 的 dismissed_version **分开存**: 两套提示互不影响 —— 用户对本地包
+      点稍后, 不能把之后正常在线更新也一起静音(用户 2026-12-10)。
+    """
+    try:
+        return str(_update_settings().value(
+            "update/local_pkg_dismissed", "") or "")
+    except Exception:
+        return ""
+
+
+def remember_local_package_dismissed(version):
+    try:
+        st = _update_settings()
+        st.setValue("update/local_pkg_dismissed", str(version))
+        st.sync()
+    except Exception as e:
+        log.debug(f"[更新] 保存本地包稍后版本失败(忽略): {e}")
+
+
+def _start_local_update(win, state):
+    """用本地已保存的更新包准备升级(不下载), 成功后直接重启替换。
+
+    解压/生成替换脚本仍走后台线程 —— 400MB 包在 GUI 线程解压会把窗口卡死。
+    """
+    from core import updater
+    from gui import main_window as mw
+    from gui.threads import UpdateDownloadThread
+    from gui.update_ui import (start_progress, finish_progress,
+                               enter_ota_only, leave_ota_only)
+
+    th = getattr(win, "_update_download_thread", None)
+    if th is not None and th.isRunning():
+        win._set_status("更新包正在准备，请稍候…")
+        return
+    version = str(state.get("version") or "")
+    info = updater.VersionInfo(version=version,
+                               sha256=str(state.get("sha256") or ""))
+    win._update_target_version = version
+    thread = UpdateDownloadThread(mw.load_config(), info, None, win,
+                                  pkg_path=state.get("zip_path", ""))
+    win._update_download_thread = thread
+    thread.progress.connect(win._on_download_progress)
+
+    def _done(bat, err):
+        finish_progress(win)
+        win._set_nav_message("")
+        if err:
+            # 准备失败(解压/磁盘): 恢复主界面, 清掉"本会话已提示", 下次还能再问
+            leave_ota_only(win)
+            win._local_pkg_prompted_version = ""
+            win._update_prompt_open = True
+            try:
+                win._update_message(
+                    "更新没有成功",
+                    f"{err}\n\n程序仍是可用的，稍后可以再试一次。", kind="error")
+            finally:
+                win._update_prompt_open = False
+            return
+        win._update_bat_path = bat
+        win._update_ready_version = version
+        apply_update_and_restart(win)
+        leave_ota_only(win)      # 只有替换脚本缺失等提前返回才会走到
+
+    thread.done.connect(_done)
+    enter_ota_only(win); start_progress(win, version, "正在准备本地更新包…")
+    win._set_nav_message(f"正在准备更新 v{version}…")
+    thread.start()
+
+
+def prompt_local_update(win, manual=False, remote_version=""):
+    """本地已有校验好的更新包: 让用户选「重新安装 / 删除安装包 / 稍后」。
+
+    返回 True = 已处理(不应再弹"发现新版本"); False = 没有本地包, 或用户删除了包,
+    调用方可以继续走正常下载流程。
+
+    ★ 用户 2026-12-10: 更新失败后下载好的包要保留, 下次检测到就直接问要不要用,
+      不能悄悄删掉让用户重下 400MB。
+    """
+    from core import updater
+    from core.version import is_newer
+
+    # 正在执行用例: 更新提示一律延后(用户 2026-12-10)
+    if getattr(win, "worker", None):
+        return True
+    state = updater.local_ready_update()
+    if not state:
+        return False
+    version = state["version"]
+    # 远程已经有更新版本: 按正常流程下载新的。本地旧包先保留 —— 新包下载是
+    # 写 .part 再原子替换, 万一下载失败, 用户手里仍有可离线重试的旧包。
+    if remote_version and is_newer(str(remote_version), version):
+        log.info(f"[更新] 本地 v{version} 更新包已过时(远程 v{remote_version}), "
+                 f"保留旧包, 下载新版本")
+        return False
+    # 本会话已提示过 / 用户点过「稍后」: 自动检查不再打扰(手动检查照常弹)
+    # ★ 用自己的去重键, 不碰正常 OTA 的 _ready_prompted_version / dismissed_version
+    if (not manual and version
+            == getattr(win, "_local_pkg_prompted_version", "")):
+        return True
+    if not manual and version == dismissed_local_package_version():
+        return True
+
+    prev_open = getattr(win, "_update_prompt_open", False)
+    win._update_prompt_open = True
+    try:
+        picked = win._update_message(
+            f"本地更新包待安装（v{version}）",
+            "这是上次更新未完成时保留下来的安装包，已通过校验，"
+            "不需要联网下载。\n\n"
+            "选择「重新安装」会直接走 OTA 替换流程：关闭程序、完成替换并自动重启；"
+            "「删除安装包」只删除本地包，更新检查照常进行。\n"
+            "配置、用例、模板都不会受影响。",
+            kind="local",
+            buttons=["重新安装", "删除安装包", "稍后"], default=0)
+    except Exception as e:
+        log.warning(f"[更新] 本地更新包提示失败: {e}")
+        return False
+    finally:
+        win._update_prompt_open = prev_open
+    if picked == "重新安装":
+        _start_local_update(win, state)
+        win._local_pkg_prompted_version = version
+        return True
+    if picked == "删除安装包":
+        removed = updater.discard_local_update()
+        log.info(f"[更新] 已删除本地更新包 v{version}"
+                 f"({', '.join(removed) or '无文件'})")
+        try:
+            win._set_status("已删除本地更新包")
+        except Exception:
+            pass
+        return False
+    # 「稍后」/直接关窗: 记住版本, 自动检查不再重复打扰(只静音本地包提示)
+    remember_local_package_dismissed(version)
+    win._local_pkg_prompted_version = version
+    return True
+
+
 def prompt_update(win, result, manual):
     """检查到新版本后的弹窗: 去重 + 展示。返回 True = 已处理。
 
@@ -1164,6 +1314,10 @@ def prompt_update(win, result, manual):
       · 更新弹窗没关时不叠第二个, 迟到的检查结果直接忽略。
     """
     from core.version import __version__
+    # 正在执行用例: 不在此时弹任何更新窗(用户 2026-12-10)
+    if getattr(win, "worker", None):
+        log.info("[更新] 用例执行中, 本次更新提示延后")
+        return True
     info = result.info
     version = str(getattr(info, "version", "") or "")
     # 下载好但点了「稍后」: 同一提示在自动检查里只出现一次
@@ -1174,10 +1328,14 @@ def prompt_update(win, result, manual):
     win._update_prompt_open = True
     try:
         handled = prompt_ready_update(win, info.version)
+        if handled:
+            win._ready_prompted_version = version
+        elif prompt_local_update(win, manual, info.version):
+            # 本地包提示有自己的去重状态; 直接返回, 不影响正常 OTA 的记录与弹窗
+            return True
     finally:
         win._update_prompt_open = False
     if handled:
-        win._ready_prompted_version = version
         return True
     # 用户点过「稍后」的版本: 自动检查不再重复弹窗(强制更新除外)
     if (not manual and not result.force and version
@@ -1255,6 +1413,7 @@ class CaseOrderDialog(QDialog):
         v.addLayout(row)
         if self.listw.count():
             self.listw.setCurrentRow(0)
+        make_card_dialog(self)   # 无外框卡片风格
 
     def _move(self, delta):
         r = self.listw.currentRow()

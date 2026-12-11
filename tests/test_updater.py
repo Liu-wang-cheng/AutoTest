@@ -675,8 +675,15 @@ def test_update_bat_structure(tmp_path):
                  #   中文的机器(如英文 Windows, OEM=437)上文案会退化成 '?' ——
                  #   断言文案的测试在 CI(英文 Windows)上必红(2026-10-11 实测踩到)
                  r'ren "%EXE_NAME%.bak" "%EXE_NAME%"',         # 回滚: 把备份换回来
+                 r'"%SYS%\taskkill.exe" /F /PID 12345',        # 旧进程卡死: 强制结束
                  'start ""', "del /f /q \"%~f0\""):             # 启动新版本 / 自删
         assert must in text, f"bat 缺少关键步骤: {must}"
+    # ★ 失败路径必须**保留**已下好的更新包(用户 2026-12-10), 否则重试又要下 400MB
+    import re
+    parts = re.split(r"(?m)^:fail_cleanup\s*$", text)
+    assert len(parts) == 2, "缺少失败清理段 :fail_cleanup"
+    assert "_update_download.zip" not in parts[1].split('del /f /q "%~f0"')[0], \
+        "失败清理里删掉了更新包"
     # 用 move 而不是 robocopy 拷 400MB —— 这是相对参考项目的关键改进
     assert "robocopy" not in text.lower(), "又在搬整个 _internal 了(应该是瞬时改名)"
     # 外部命令走绝对路径 / 等待用 ping
@@ -760,6 +767,7 @@ def test_update_bat_rolls_back_when_new_version_dies(tmp_path):
     #   回滚的场景走成成功路径(实测踩过 —— 与当年用 python.exe 当替身是同一类坑)。
     name = "zz_rollback_probe.exe"
     app = _make_app_dir(tmp_path, cands[0], cands[1], exe_name=name)
+    (app / "_update_download.zip").write_bytes(b"PK-downloaded-package")
     old_exe = (app / name).read_bytes()
     bat = updater.generate_update_bat(str(app), pid=DEAD_PID,
                                       exe_name=name, probe_seconds=2)
@@ -771,7 +779,9 @@ def test_update_bat_rolls_back_when_new_version_dies(tmp_path):
     assert not (app / "_internal" / "new_only.dll").exists(), "新载荷没被换走"
     assert (app / name).read_bytes() == old_exe, "exe 没换回旧的"
     assert not (app / "_internal_old").exists(), "回滚后不应残留 _internal_old"
-    assert not (app / "_update_extracted").exists(), "解压目录没清掉"
+    assert not (app / "_update_extracted").exists(), "解压暂存没清掉"
+    assert (app / "_update_download.zip").exists(), \
+        "更新失败后把已下好的包删了 —— 下次重试又得重下 400MB"
     assert not os.path.exists(bat), "替换脚本没有自删"
 
 
@@ -790,6 +800,7 @@ def test_update_bat_swaps_and_keeps_rollback_copy_on_success(tmp_path):
         pytest.skip("找不到替身程序")
     name = "zz_update_probe.exe"
     app = _make_app_dir(tmp_path, cands[0], cands[0], exe_name=name)
+    (app / "_update_download.zip").write_bytes(b"PK-downloaded-package")
     sig_dir = tmp_path / "sig"
     sig_dir.mkdir()
     sig_exe = sig_dir / name
@@ -813,7 +824,87 @@ def test_update_bat_swaps_and_keeps_rollback_copy_on_success(tmp_path):
         "_internal_old 被删了 —— 新版本若几十秒后崩了就没有退路"
     assert (app / f"{name}.bak").exists(), "exe 备份被删了"
     assert not (app / "_update_extracted").exists()
+    assert not (app / "_update_download.zip").exists(), \
+        "更新成功后更新包应清理掉"
     assert not os.path.exists(bat)
+
+
+@WIN_ONLY
+def test_update_bat_force_kills_hung_old_process(tmp_path):
+    """★ 旧进程卡死(崩溃弹“无响应”)时, 替换脚本必须强制结束它并继续更新。
+
+    2026-12-10 实测事故: 2.0.57 退出更新时堆损坏卡住, 老脚本等满 30 秒就取消,
+    于是 2.0.58 永远装不上去。这里用一个故意不退出的进程当"旧进程"验证。
+    """
+    import shutil
+    import subprocess
+    cands = _instant_exit_exes()
+    if not cands:
+        pytest.skip("找不到替身程序")
+    name = "zz_forcekill_probe.exe"
+    app = _make_app_dir(tmp_path, cands[0], cands[0], exe_name=name)
+    # 成功判据借一个同名存活进程(与 success 用例同一套路)
+    sig_dir = tmp_path / "sig"
+    sig_dir.mkdir()
+    sig_exe = sig_dir / name
+    shutil.copy2(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                              "System32", "cmd.exe"), str(sig_exe))
+    alive = subprocess.Popen([str(sig_exe)], cwd=str(sig_dir),
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    hung = subprocess.Popen([sys.executable, "-c",
+                             "import time; time.sleep(120)"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        bat = updater.generate_update_bat(str(app), pid=hung.pid,
+                                          exe_name=name, probe_seconds=2,
+                                          wait_seconds=2)
+        out = _run_bat(app, bat)
+    finally:
+        alive.kill()
+        alive.wait(timeout=10)
+        if hung.poll() is None:
+            hung.kill()
+        hung.wait(timeout=10)
+    assert "[WARN]" in out or "[OK]" in out, out[-400:]
+    assert hung.poll() is not None, "替换脚本没有强制结束卡住的旧进程"
+    assert (app / "_internal" / "VERSION").read_text(encoding="utf-8") == "2.0", \
+        "强制结束旧进程后没有继续完成替换"
+    assert not os.path.exists(bat), "替换脚本没有自删"
+
+
+# ── 已下好、待安装的更新包跨重启保留(用户 2026-12-10) ──
+
+def test_update_state_round_trip_and_local_ready(tmp_path):
+    _make_pkg(tmp_path, "9.9", name=updater.LOCAL_PKG)
+    assert updater.write_update_state("9.9", "abc123", app_dir=str(tmp_path))
+    st = updater.local_ready_update(current="2.0", app_dir=str(tmp_path))
+    assert st["version"] == "9.9" and st["sha256"] == "abc123"
+    assert st["zip_path"].endswith(updater.LOCAL_PKG)
+    # 已经装上了(或比当前版本不新): 不再算"待安装"
+    assert updater.local_ready_update(current="9.9", app_dir=str(tmp_path)) == {}
+
+
+def test_local_ready_rejects_missing_or_mismatched_package(tmp_path):
+    # 只有状态、没有 zip(用户手动删了) -> 不可用
+    updater.write_update_state("9.9", "x", app_dir=str(tmp_path))
+    assert updater.local_ready_update(current="1.0", app_dir=str(tmp_path)) == {}
+    # 包内 VERSION 与状态不一致 -> 不可用
+    _make_pkg(tmp_path, "8.8", name=updater.LOCAL_PKG)
+    updater.write_update_state("9.9", "x", app_dir=str(tmp_path))
+    assert updater.local_ready_update(current="1.0", app_dir=str(tmp_path)) == {}
+
+
+def test_discard_local_update_removes_package_and_state(tmp_path):
+    _make_pkg(tmp_path, "9.9", name=updater.LOCAL_PKG)
+    updater.write_update_state("9.9", "x", app_dir=str(tmp_path))
+    (tmp_path / "_update_extracted").mkdir()
+    (tmp_path / "_update.bat").write_text("@echo off", encoding="utf-8")
+    removed = updater.discard_local_update(app_dir=str(tmp_path))
+    for name in (updater.LOCAL_PKG, "_update_extracted", "_update.bat",
+                 updater.UPDATE_STATE):
+        assert name in removed and not (tmp_path / name).exists(), name
+    assert updater.read_update_state(app_dir=str(tmp_path)) == {}
 
 
 # ── 「能不能收到更新提示」: 起真的本地 HTTP 服务跑一遍(不 mock 网络) ──

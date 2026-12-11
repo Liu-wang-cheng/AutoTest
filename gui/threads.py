@@ -64,53 +64,66 @@ class UpdateDownloadThread(QThread):
     progress = Signal(int, int, str)   # (已下载字节, 总字节, 速度文本; 总未知=0)
     done = Signal(str, str)            # (bat 路径, ""=成功 / 失败原因)
 
-    def __init__(self, cfg, info, mirror, parent=None, ranked=None):
+    def __init__(self, cfg, info, mirror, parent=None, ranked=None, pkg_path=""):
         super().__init__(parent)
         self._cfg = cfg
         self._info = info
         self._mirror = mirror
         self._ranked = ranked      # 全部镜像测速结果: 下载时另选最快的(见 run)
+        # ★ 非空 = 不下载, 直接用本地已校验的包(用户 2026-12-10: 更新失败后包保留,
+        #   下次弹窗可直接升级, 不用重下 400MB)
+        self._pkg_path = str(pkg_path or "")
 
     def run(self):
         from core import updater
         from core.driver import DATA_DIR
         try:
-            # 下载走镜像加速: 版本清单所在的镜像若配了 download_prefix 就用它
-            # ★ 但**下载要独立选源**, 不能跟着"取版本清单"那个走 —— 清单优先 GitHub
-            #   直连(求最新、避开 CDN 缓存), 而直连拉大文件实测几乎不可用(3MB 只得到
-            #   0 字节); 跟着走就等于下载走直连, 永远下不完。这里挑带加速前缀、
-            #   延迟最低的那个。
-            dmirror = updater.pick_download_mirror(self._ranked)
-            prefix = getattr(dmirror, "download_prefix", "") or ""
-            if dmirror is not None:
-                log.info(f"[更新] 下载走镜像: {dmirror.name}"
-                         f"(加速前缀 {prefix or '无, 直连'})")
+            # 目录模式: 分发包 zip(内含 AutoTest.exe + _internal\)
+            pkg = self._pkg_path or os.path.join(DATA_DIR, "_update_download.zip")
+            if self._pkg_path:
+                log.info(f"[更新] 使用本地已保存的更新包: {pkg}")
             else:
-                # 没测速结果就退回直连 —— 直连拉大文件实测会卡住, 至少要留个痕迹,
-                # 别让"下载不动"变成一个没有线索的现象
-                log.warning("[更新] 没有可用的加速镜像, 本次下载走直连(可能很慢)")
-            url = updater.apply_download_prefix(self._info.download_url, prefix)
-            if not url:
-                self.done.emit("", "版本清单里没有 download_url")
-                return
-            # 目录模式: 下载的是分发包 zip(内含 AutoTest.exe + _internal\)
-            # ★ 分块并发下载(2026-10-13): 连接数由 config update.download_connections
-            #   控制(默认 4) —— 加速镜像按单连接限速, 多连接常能翻几倍
-            pkg = os.path.join(DATA_DIR, "_update_download.zip")
-            updater.download(url, pkg,
-                             connections=updater.download_connections_from_cfg(
-                                 (self._cfg or {}).get("update")),
-                             progress_cb=lambda d, t, s: self.progress.emit(d, t, s))
-            if not updater.verify_sha256(pkg, self._info.sha256):
+                # 下载走镜像加速: 版本清单所在的镜像若配了 download_prefix 就用它
+                # ★ 但**下载要独立选源**, 不能跟着"取版本清单"那个走 —— 清单优先 GitHub
+                #   直连(求最新、避开 CDN 缓存), 而直连拉大文件实测几乎不可用(3MB 只得到
+                #   0 字节); 跟着走就等于下载走直连, 永远下不完。这里挑带加速前缀、
+                #   延迟最低的那个。
+                dmirror = updater.pick_download_mirror(self._ranked)
+                prefix = getattr(dmirror, "download_prefix", "") or ""
+                if dmirror is not None:
+                    log.info(f"[更新] 下载走镜像: {dmirror.name}"
+                             f"(加速前缀 {prefix or '无, 直连'})")
+                else:
+                    # 没测速结果就退回直连 —— 直连拉大文件实测会卡住, 至少要留个痕迹,
+                    # 别让"下载不动"变成一个没有线索的现象
+                    log.warning("[更新] 没有可用的加速镜像, 本次下载走直连(可能很慢)")
+                url = updater.apply_download_prefix(self._info.download_url, prefix)
+                if not url:
+                    self.done.emit("", "版本清单里没有 download_url")
+                    return
+                # ★ 分块并发下载(2026-10-13): 连接数由 config update.download_connections
+                #   控制(默认 4) —— 加速镜像按单连接限速, 多连接常能翻几倍
+                updater.download(url, pkg,
+                                 connections=updater.download_connections_from_cfg(
+                                     (self._cfg or {}).get("update")),
+                                 progress_cb=lambda d, t, s: self.progress.emit(d, t, s))
+            # 本地包没有 sha 记录时(极老的状态文件)只靠下面的包结构校验, 不能因为
+            # "没有期望值"就把用户的包删了
+            if not (self._pkg_path and not self._info.sha256) \
+                    and not updater.verify_sha256(pkg, self._info.sha256):
                 try:
                     os.remove(pkg)
                 except OSError:
                     pass
-                self.done.emit("", "下载包校验失败(sha256 不符), 已删除")
+                updater.clear_update_state()
+                self.done.emit("", "更新包校验失败(sha256 不符), 已删除，请重新下载")
                 return
             # ★ 校验 + 解压都在**程序还活着**的时候做: 失败就报错收场, 一个文件都没动;
             #   等 bat 那边只剩两次瞬时改名, 被中途打断的窗口最小
             updater.validate_update_zip(pkg, self._info.version)
+            # ★ 校验通过立刻记下"待安装包"状态: 之后再失败(解压/磁盘/生成脚本),
+            #   启动清理也知道这个 zip 不能删, 用户可直接重试而不用重新下载
+            updater.write_update_state(self._info.version, self._info.sha256)
             self.progress.emit(0, 0, "正在解压更新包…")
             extracted = os.path.join(DATA_DIR, "_update_extracted")
             updater.extract_update(pkg, extracted)

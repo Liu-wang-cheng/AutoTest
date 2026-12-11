@@ -137,17 +137,18 @@ def test_save_writes_png_with_sanitized_name(qapp, tmp_path):
 
 
 def test_save_asks_before_overwriting(qapp, tmp_path, monkeypatch):
+    from gui.card_messagebox import QMessageBox
     (tmp_path / "已有.png").write_bytes(b"old")
     dlg = _dialog(qapp, tmp_path, name="已有.png")
-    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
-                        staticmethod(lambda *a, **k: QtWidgets.QMessageBox.No))
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.No))
     dlg._save()
     assert dlg.saved_name == "已有_2.png", dlg.saved_name      # 不覆盖 → 自动加序号
     assert (tmp_path / "已有.png").read_bytes() == b"old"
 
     dlg2 = _dialog(qapp, tmp_path, name="已有.png")
-    monkeypatch.setattr(QtWidgets.QMessageBox, "question",
-                        staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.Yes))
     dlg2._save()
     assert dlg2.saved_name == "已有.png"                        # 覆盖 → 名字不变
     assert (tmp_path / "已有.png").read_bytes() != b"old"

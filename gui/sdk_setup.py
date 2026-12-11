@@ -7,9 +7,11 @@ AutopackDebugger 目录；复制 DLL + 提取 license 后不再依赖原目录�
 import os
 
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel,
-                                QMessageBox, QPushButton, QVBoxLayout)
+                                QPushButton, QVBoxLayout)
+from gui.card_messagebox import QMessageBox
 
 from core.apos import sdk
+from gui.card_dialog import make_card_dialog
 
 
 class SdkSetupDialog(QDialog):
@@ -48,6 +50,7 @@ class SdkSetupDialog(QDialog):
         row.addWidget(choose)
         v.addLayout(row)
         self._refresh()
+        make_card_dialog(self)   # 无外框卡片风格
 
     def _refresh(self):
         info = sdk.check_sdk(self.target_dir)

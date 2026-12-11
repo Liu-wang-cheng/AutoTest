@@ -419,6 +419,13 @@ def _no_modal_dialogs(monkeypatch):
                         staticmethod(lambda *a, **k: QMessageBox.Ok))
     monkeypatch.setattr(QMessageBox, "question",
                         staticmethod(lambda *a, **k: QMessageBox.Yes))
+    # 业务代码已切到卡片式兼容层(gui.card_messagebox), 同样不能弹真模态
+    from gui.card_messagebox import QMessageBox as CardQMB
+    for name, ret in (("warning", CardQMB.Ok), ("critical", CardQMB.Ok),
+                      ("information", CardQMB.Ok), ("question", CardQMB.Yes)):
+        monkeypatch.setattr(CardQMB, name, staticmethod(lambda *a, _r=ret, **k: _r))
+    # 实例用法(前置重试框)也不能真的 exec 卡住
+    monkeypatch.setattr(CardQMB, "exec", lambda self: 0)
 
 
 @pytest.fixture(autouse=True)

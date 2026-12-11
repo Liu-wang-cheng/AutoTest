@@ -955,3 +955,18 @@ def build_hint_row(file_text="未选中用例", status_text="就绪"):
     lay.addWidget(status_label, 3)
     lay.addWidget(env_status, 2)
     return bar, file_label, status_label, env_status
+
+
+def hide_for_close(win):
+    """关窗做重清理前先藏窗口并处理一次事件。
+
+    ★ 用户 2026-12-10: 2.0.58 关闭工具时界面短暂"无响应" —— 关窗路径要同步等
+      SSH/后台线程收尾(最长几十秒), 这段时间事件循环不转, Windows 就把还可见的
+      窗口标成"未响应"。先把窗口藏掉, 用户感知就是立即关闭。
+    """
+    try:
+        from PySide6.QtWidgets import QApplication
+        win.hide()
+        QApplication.processEvents()
+    except Exception:
+        pass

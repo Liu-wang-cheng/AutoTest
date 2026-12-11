@@ -303,5 +303,25 @@ def test_build_map_events_are_shown(app):
     tab.timer.stop()
 
 
+def test_long_detail_wraps_instead_of_single_clipped_line(app):
+    """长说明必须换行(用户 2026-12-10 实测 firmware_upgrade_fail 一行被截断)。
+
+    窗口较窄时说明列放不下整行, 行高要按换行后的内容长高, 不能停在单行高度。
+    """
+    tab = DeviceLogTab()
+    tab.resize(700, 320)
+    tab.show()
+    app.processEvents()
+    tab._add_row("报错故障", "固件升级失败事件", "firmware_upgrade_fail",
+                 "2026/12/10 06:56:41 1039/debug_proxy "
+                 "I/firmware_upgrade_fail: null")
+    app.processEvents()
+    single = tab.table.fontMetrics().height()
+    assert tab.table.rowHeight(0) > single * 1.5, (
+        f"说明太长但没有换行: 行高 {tab.table.rowHeight(0)}, 单行 {single}")
+    assert "firmware_upgrade_fail" in _text(tab, 0, 4)
+    tab.timer.stop()
+
+
 def test_fault_event_names_are_chinese():
     assert "电池充电高温" in faults.event_name("error_battery_high_temperture")

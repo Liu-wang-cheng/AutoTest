@@ -9,7 +9,9 @@ import re
 
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel,
-                               QMessageBox, QPushButton, QVBoxLayout)
+                               QPushButton, QVBoxLayout)
+from gui.card_messagebox import QMessageBox
+from gui.card_dialog import make_card_dialog
 
 
 class RobotConnectDialog(QDialog):
@@ -23,6 +25,7 @@ class RobotConnectDialog(QDialog):
         self.setMinimumWidth(460)
         self._build()
         self._load_devices()
+        make_card_dialog(self)   # 无外框卡片风格
 
     def _build(self):
         root = QVBoxLayout(self)

@@ -1969,7 +1969,7 @@ def test_user_locked_event_not_overridden_by_forced(page):
 
 def test_start_batch_clears_previous_rows(page, monkeypatch):
     """新批量测试要清空上一批结果(用户 2026-11-17)."""
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
     monkeypatch.setattr(QMessageBox, "question",
                         staticmethod(lambda *a, **k: QMessageBox.Yes))
     page._fault_rows = [{"qid": "old"}]
@@ -2479,7 +2479,7 @@ def test_space_duplicate_events_moves_duplicate_after_next(qapp):
 
 def test_start_batch_spaces_consecutive_duplicates(page, monkeypatch):
     """_start_batch 真正执行前会把相邻重复事件错开."""
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
 
     monkeypatch.setattr(QMessageBox, "question",
                         lambda *a, **k: QMessageBox.Yes)
@@ -2551,6 +2551,27 @@ def test_batch_send_failure_retries_same_item(page):
     assert "发送失败" in page.fault_status.text()
     assert "重测本条" in page.fault_log.toPlainText()
     page._batch = None
+
+
+def test_batch_interval_is_3_seconds(page):
+    assert page._BATCH_GAP_MS == 3000
+
+
+def test_batch_retries_when_voice_or_led_missing(page):
+    """★ 用户 2026-12-10: 未捕获, 或缺语音/灯显/故障码时要补发一次再读。"""
+    exp = {"sound": "066", "led": {"identifier": "red_slow_flick"}}
+    page._voice_check_result = None
+    assert page._fault_response_missing({}, exp) is True
+    # 语音到了但灯显没到
+    assert page._fault_response_missing(
+        {"beep": "066", "led": {}}, exp) is True
+    # 都到齐了
+    assert page._fault_response_missing(
+        {"beep": "066", "led": {"x": 1}}, exp) is False
+    # 机器人本来就缺这个语音文件: 等不到语音也不算缺失, 不白补发
+    page._voice_check_result = {"missing": [{"qids": ["Q066"]}]}
+    assert page._fault_response_missing(
+        {"led": {"x": 1}}, exp, {"qid": "Q066"}) is False
 
 
 def test_batch_items_and_report_dedupe_by_prd_event(page):
@@ -4020,7 +4041,7 @@ def test_robot_ip_popup_second_click_does_not_flicker(qapp):
 
 def test_delete_checked_requires_confirmation_endurance(qapp, monkeypatch):
     """续航页删除的是勾选项, 且必须确认；取消不删。"""
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
     from gui.endurance_page import EndurancePage
     p = EndurancePage()
     for r in range(p.table.rowCount()):
@@ -4039,7 +4060,7 @@ def test_delete_checked_requires_confirmation_endurance(qapp, monkeypatch):
 
 
 def test_delete_checked_requires_confirmation_loop(qapp, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
     from gui.loop_clean_page import LoopCleanPage
     p = LoopCleanPage()
     for r in range(p.table.rowCount()):
@@ -4057,7 +4078,7 @@ def test_delete_checked_requires_confirmation_loop(qapp, monkeypatch):
 
 
 def test_stop_requires_confirmation_endurance(qapp, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
     from gui.endurance_page import EndurancePage
 
     class Worker:
@@ -4080,7 +4101,7 @@ def test_stop_requires_confirmation_endurance(qapp, monkeypatch):
 
 
 def test_stop_requires_confirmation_loop(qapp, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
     from gui.loop_clean_page import LoopCleanPage
 
     class Worker:
@@ -4229,3 +4250,11 @@ def test_device_page_has_device_log_tab(page):
     for name in ("清扫面积", "清扫时间", "SLAM地图面积"):
         assert name in names
     assert "/CleanTask/CleanTaskInfo" in catalog.all_param_paths()
+
+
+def test_fault_internal_result_labels_are_hidden(page):
+    """三个内部结果标签不进布局, 必须显式隐藏, 不能浮在页面左上角。"""
+    assert page.fault_verdict.isHidden()
+    assert page.fault_status.isHidden()
+    assert page.fault_result.isHidden()
+    assert not page.fault_summary.isHidden()

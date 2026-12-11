@@ -17,11 +17,11 @@ from PySide6.QtGui import QAction, QColor, QIcon, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidgetItem,
-    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea,
     QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
-
+from gui.card_messagebox import QMessageBox
 from core import app_detect
 from core.driver import BASE_DIR, load_config, update_config, is_case_file
 from core.logger import get_logger
@@ -33,7 +33,8 @@ from gui.case_files import CaseFileMixin, battery_start_options
 from gui.report_panel import ReportsPanel
 from gui.runner_thread import RunWorker
 from gui.app_pages import install_pages
-from gui.update_ui import setup_update_check, update_message
+from gui.update_ui import (setup_update_check, update_message, start_progress,
+                           update_progress, finish_progress, postpone_if_busy, pause_for_test, enter_ota_only, leave_ota_only)
 from gui.window_state import (clamp_to_screen, install_autosave,
                               restore_geometry, save_geometry)
 
@@ -215,6 +216,10 @@ class MainWindow(CaseFileMixin, QMainWindow):
         if getattr(self, "_update_prompt_open", False):
             log.info("[更新] 已有更新弹窗打开，忽略本次结果，不叠加提示")
             return
+        # ★ 检查失败/未配置仓库时, 本地可能还躺着上次下载好的包(更新失败后保留),
+        #   照样让用户选直接升级或删除 —— 不能因为网络不通就把升级路堵死
+        if result.status != "has_update" and prompt_local_update(self, manual):
+            return
 
         if result.status != "has_update":
             if manual:
@@ -249,8 +254,7 @@ class MainWindow(CaseFileMixin, QMainWindow):
                 self._update_download_thread.isRunning():
             self._set_status("更新包正在下载，请稍候…", self.status_label)
             return
-        self._set_nav_message(f"正在下载更新 v{result.info.version}…")
-        self._update_target_version = result.info.version
+        enter_ota_only(self); start_progress(self, result.info.version, "正在下载更新包…"); self._update_target_version = result.info.version
         self._update_download_thread = UpdateDownloadThread(
             load_config(), result.info, result.mirror, self,
             ranked=getattr(result, "ranked", None))
@@ -264,16 +268,15 @@ class MainWindow(CaseFileMixin, QMainWindow):
         ★ 用户 2026-12-02: 自动化测试页不要再显示 OTA 下载进度, 也不要把进度
           写进运行日志/状态栏 —— 只保留导航条空闲区那一条提示。
         """
-        if total > 0:
-            msg = f"正在下载更新 {got * 100 // total}%（{speed}）"
-        else:
-            msg = f"正在下载更新… {speed}"
-        self._set_nav_message(msg)
+        update_progress(self, got, total, speed)
+        self._set_nav_message(f"正在下载更新 {got * 100 // total}%（{speed}）"
+                              if total > 0 else f"正在下载更新… {speed}")
 
     def _on_download_done(self, bat_path, err):
-        self._set_nav_message("")           # 下载结束, 清掉导航条进度提示
+        finish_progress(self); self._set_nav_message("")   # 关闭进度卡片, 清导航条
+        if postpone_if_busy(self, bat_path, err): return
         if err:
-            self._update_ready_version = ""
+            self._update_ready_version = ""; leave_ota_only(self)   # 下载失败: 恢复主界面
             self._set_nav_message("更新失败")
             self._update_prompt_open = True
             try:
@@ -294,13 +297,14 @@ class MainWindow(CaseFileMixin, QMainWindow):
             picked = self._update_message(
                 "更新已就绪",
                 "新版本下载完成并通过校验。\n\n"
-                "点「立即重启」后程序会关闭、自动完成替换并重新启动"
-                "（你的配置、用例、模板都不会动）。",
+                "点「立即重启」后程序会关闭、自动完成替换并重新启动。",
                 buttons=["立即重启", "稍后"], default=0)
         finally:
             self._update_prompt_open = False
         if picked == "立即重启":
-            self._apply_update_and_restart()
+            self._apply_update_and_restart(); leave_ota_only(self); return
+        # 「稍后」/关窗: 恢复主界面, 更新包留着下次再装
+        leave_ota_only(self)
 
     def _apply_update_and_restart(self):
         """启动替换脚本并立刻退出本进程(实现在 gui.dialogs, 2026-11-27 挪出)。"""
@@ -1664,7 +1668,6 @@ class MainWindow(CaseFileMixin, QMainWindow):
 
         on_saved: 保存成功后的回调(fn(文件名)), 用于把新模板回填到模板下拉框。
         """
-        from PySide6.QtWidgets import QMessageBox
         try:
             import uiautomator2 as u2
             dev_id = self.device_combo.currentData()
@@ -2536,7 +2539,7 @@ class MainWindow(CaseFileMixin, QMainWindow):
             return
         if not self._check_battery_device():
             return
-        self.on_save()
+        pause_for_test(self); self.on_save()   # 收起 OTA 进度卡片, 本轮测试优先
         device_id = self.device_combo.currentData()
         pre_items = self._selected_preconditions()   # 当前组的前置(兜底用)
         pre_by_group = self._pre_items_by_group(case_files)   # ★ 每个 APP 组各自的前置
@@ -2894,6 +2897,25 @@ class MainWindow(CaseFileMixin, QMainWindow):
         self._flush_pending_edit()
         save_geometry(self)               # 下次打开沿用这次的大小/位置(用户要求)
         self._save_expanded_groups()      # 关窗前记住组展开状态(下次打开还原)
+        # ★ 先问"正在执行"再停页/清理: 用户点"否"时不能把页面停掉(原顺序反了)。
+        #   同意后先藏窗口再做重清理 —— 关窗要同步等 SSH/后台线程收尾, 这段时间事件
+        #   循环不转, 可见窗口会被 Windows 标成"无响应"(用户 2026-12-10 实测 2.0.58)。
+        if self.worker:
+            if QMessageBox.question(self, "正在执行",
+                                    "用例正在执行,停止并退出?") != QMessageBox.Yes:
+                self._closing = False
+                event.ignore()
+                return
+            hide_for_close(self)
+            try:
+                self.worker.request_stop()
+                self.worker.wait(5000)
+                if self.worker.isRunning():
+                    self.worker.wait()
+            except RuntimeError:
+                pass                       # 包装可能已被 GC(执行刚结束): 无需再停
+        else:
+            hide_for_close(self)
         self._cleanup_update_backups()    # 正常关窗 = 本次更新确实可用, 可以扔掉旧版本
         try:
             self.real_fault_page.shutdown()   # 正在模拟真实故障: 停止并恢复
@@ -2910,22 +2932,8 @@ class MainWindow(CaseFileMixin, QMainWindow):
                     page.shutdown()
                 except Exception:
                     pass
-        if self.worker:
-            if QMessageBox.question(self, "正在执行", "用例正在执行,停止并退出?") == QMessageBox.Yes:
-                try:
-                    self.worker.request_stop()
-                    self.worker.wait(5000)
-                    if self.worker.isRunning():
-                        self.worker.wait()
-                except RuntimeError:
-                    pass                       # 包装可能已被 GC(执行刚结束): 无需再停
-                self._detach_log_handler()     # 关窗后不再往界面发日志(防闪退)
-                event.accept()
-            else:
-                event.ignore()
-        else:
-            self._detach_log_handler()
-            event.accept()
+        self._detach_log_handler()         # 关窗后不再往界面发日志(防闪退)
+        event.accept()
 
 
 # ── 从拆分出去的模块 re-export(结构整理 2026-10-15) ──
@@ -2941,13 +2949,15 @@ from gui.widgets import (
     ClickableLabel, ClickableFrame, FlowLayout, make_action_menu, NoWheelComboBox, WrappedCombo, WrappedLineEdit,
     _HistComboDelegate, _FitCombo, _FitListView, _HistCombo, CaseListWidget,
     CaseItemDelegate, mouse_xy, StaticCheckBox, CompactSpin, build_hint_row,
-    make_hint_label, EnableButton, apply_case_icon)
+    make_hint_label, EnableButton, apply_case_icon, hide_for_close)
 from gui.dialogs import (
     ImageViewDialog, StatusWordsDialog, PreconditionEditDialog,
     PreconditionsDialog, NewCaseDialog, TemplateCropDialog, _CropView, _to_qimage,
     validate_template, BatteryMonitorDialog, CaseOrderDialog,
     apply_update_and_restart, prompt_ready_update, prompt_update,
-    dismissed_update_version, remember_update_dismissed, _update_settings,
+    prompt_local_update, _start_local_update,
+    dismissed_update_version, remember_update_dismissed,
+    dismissed_local_package_version, remember_local_package_dismissed, _update_settings,
 )
 from gui.step_card import (
     _make_field_widget, _int_of, _float_of, _int4_of, StepCard, _StepsHost,
@@ -2968,7 +2978,10 @@ __all__ = [
     "_to_qimage", "validate_template", "BatteryMonitorDialog",
     "CaseOrderDialog",
     "apply_update_and_restart", "prompt_ready_update", "prompt_update",
-    "dismissed_update_version", "remember_update_dismissed", "_update_settings",
+    "prompt_local_update", "_start_local_update",
+    "dismissed_update_version", "remember_update_dismissed",
+    "dismissed_local_package_version", "remember_local_package_dismissed",
+    "_update_settings",
     "CASE_STATE_COLORS", "CASE_STATE_ROLE", "_LAMP_SIZE", "_ARROW_W",
     "_FIELD_LABEL_W", "_CHECK_MIN_H", "make_lamp_pixmap", "_LAMP_PIX",
     "lamp_pixmap", "lamp_icon", "_safe_relpath", "CATEGORY_COLORS",
@@ -2981,5 +2994,5 @@ __all__ = [
     "_StepsHost", "_StepsEditor", "StaticCheckBox", "CompactSpin",
     "DeviceScanThread", "UpdateCheckThread", "UpdateDownloadThread",
     "ReportsPanel", "build_hint_row", "make_hint_label", "run_in_background",
-    "CallThread",
+    "hide_for_close", "CallThread",
 ]

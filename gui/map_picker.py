@@ -12,10 +12,12 @@ from PySide6.QtWidgets import (QDialog, QGraphicsEllipseItem, QGraphicsItem,
                                QGraphicsPixmapItem, QGraphicsPolygonItem,
                                QGraphicsRectItem, QGraphicsScene,
                                QGraphicsView, QHBoxLayout, QLabel,
-                               QMessageBox, QPushButton, QSizePolicy,
+                               QPushButton, QSizePolicy,
                                QVBoxLayout)
+from gui.card_messagebox import QMessageBox
 
 from gui.widgets import NoWheelComboBox
+from gui.card_dialog import make_card_dialog
 
 ROOM_COLORS = [
     (231, 76, 60), (52, 152, 219), (46, 204, 113), (241, 196, 15),
@@ -337,6 +339,7 @@ class MapSelectorDialog(QDialog):
         self._build()
         self._render()
         self._fit_window()
+        make_card_dialog(self)   # 无外框卡片风格
 
     # ── UI ──
     def _build(self):

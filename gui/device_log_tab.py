@@ -5,6 +5,7 @@
 数据复用现有 APOS 上传流与 7809 调试流, 不新开会话。
 """
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -332,25 +333,47 @@ class HistoryWorker(QThread):
         super().__init__(parent)
         self._ip = ip
         self._hours = hours
+        self._stop = threading.Event()
+        self._client = None
+
+    def stop(self):
+        """关窗时叫停: 关闭 SSH 客户端可以立即打断阻塞中的 exec/read。"""
+        self._stop.set()
+        client = self._client
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def run(self):
         from core.apos.map_data import _connect
+        if self._stop.is_set():
+            return
         client, err = _connect(self._ip, 8)
         if client is None:
-            self.failed.emit("SSH 连接失败: %s" % (err or "未知错误"))
+            if not self._stop.is_set():
+                self.failed.emit("SSH 连接失败: %s" % (err or "未知错误"))
             return
+        self._client = client
         try:
+            if self._stop.is_set():
+                return
             _in, out, errf = client.exec_command(
                 "cat /userdata/records/syslog/apos_*.log 2>/dev/null",
                 timeout=20)
             text = out.read().decode("utf-8", "replace")
+            if self._stop.is_set():
+                return
             if not text.strip():
                 text = ""
                 _ = errf.read()
             self.done.emit(parse_history_text(text, hours=self._hours))
         except Exception as e:
-            self.failed.emit(str(e))
+            if not self._stop.is_set():
+                self.failed.emit(str(e))
         finally:
+            self._client = None
             try:
                 client.close()
             except Exception:
@@ -448,9 +471,15 @@ class DeviceLogTab(QWidget):
         self.timer.stop()
         worker = self._history_worker
         if worker is not None and worker.isRunning():
-            worker.wait(30000)
+            # 先叫停(关闭 SSH 客户端打断 exec/read), 别再干等最多 30 秒 ——
+            # 用户 2026-12-10: 2.0.58 关窗短暂"无响应"
+            try:
+                worker.stop()
+            except Exception:
+                pass
+            worker.wait(3000)
             if worker.isRunning():
-                worker.wait()
+                worker.wait()      # 析构运行中的 QThread 会 qFatal, 必须等完
 
     def current_clean_category(self):
         """最近一次 clean_start 解析出的清扫类型(供参数表「工作状态」用)."""
@@ -689,6 +718,9 @@ class DeviceLogTab(QWidget):
             if row["category"] == "报错故障":
                 item.setForeground(Qt.red)
             self.table.setItem(0, c, item)
+        # ★ 插入后显式按内容重算这一行的高度: 只靠 ResizeToContents 时, 说明列
+        #   换行后的实际高度有时不会立刻生效, 表现为长说明被截成一行(用户 2026-12-10)
+        self.table.resizeRowToContents(0)
         if self.table.rowCount() > MAX_ROWS:
             self.table.removeRow(self.table.rowCount() - 1)
 
@@ -707,3 +739,5 @@ class DeviceLogTab(QWidget):
                 if row["category"] == "报错故障":
                     item.setForeground(Qt.red)
                 self.table.setItem(r, c, item)
+        # 历史/筛选重建是一次性批量: 最后统一按内容重算行高, 保证长说明完整换行
+        self.table.resizeRowsToContents()

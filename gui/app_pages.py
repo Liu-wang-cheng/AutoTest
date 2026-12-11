@@ -11,8 +11,9 @@ import time
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
                                 QListWidget, QScrollArea,
-                                QMessageBox, QPushButton, QStackedWidget,
+                                QPushButton, QStackedWidget,
                                 QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 
 from gui.ai_config_page import AiConfigPage
 from gui.device_page import DevicePage

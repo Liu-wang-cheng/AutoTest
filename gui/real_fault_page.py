@@ -12,9 +12,9 @@ import time
 
 from PySide6.QtCore import QTimer, Qt, Signal, QThread
 from PySide6.QtGui import QTextOption
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMessageBox,
-                               QTextEdit, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QTextEdit, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 from gui.widgets import NoWheelComboBox
 
 from core.apos import battery_sim

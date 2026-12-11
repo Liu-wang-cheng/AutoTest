@@ -363,6 +363,61 @@ def test_window_geometry_saved_on_close(qapp, monkeypatch, tmp_path):
     assert store.get("ui/window_geometry"), "关窗应保存窗口几何"
 
 
+def test_close_cancel_does_not_stop_pages(win, monkeypatch):
+    """★ 关窗确认框点「否」时不能先把页面停掉(顺序反了会毁掉正在跑的测试)。"""
+    import gui.main_window as mw
+    from PySide6.QtGui import QCloseEvent
+
+    stopped = []
+    for obj, label in ((win.device_page, "device"),
+                       (win.real_fault_page, "fault")):
+        monkeypatch.setattr(obj, "shutdown",
+                            lambda label=label: stopped.append(label))
+
+    class _W:
+        def request_stop(self):
+            stopped.append("worker")
+
+        def wait(self, *a):
+            return True
+
+        def isRunning(self):
+            return False
+
+    win.worker = _W()
+    try:
+        monkeypatch.setattr(mw.QMessageBox, "question",
+                            staticmethod(lambda *a, **k: mw.QMessageBox.No))
+        ev = QCloseEvent()
+        win.closeEvent(ev)
+        assert not ev.isAccepted(), "用户点了「否」窗口却关了"
+        assert stopped == [], f"点否后仍停止了后台工作: {stopped}"
+        assert win._closing is False, "取消关窗后 _closing 没复位(后续更新检查会被跳过)"
+    finally:
+        win.worker = None
+
+
+def test_close_hides_window_before_blocking_shutdown(win, monkeypatch):
+    """★ 重清理前先藏窗口: 否则同步等 SSH/线程期间窗口会被 Windows 标成"无响应"。"""
+    import gui.main_window as mw
+    from PySide6.QtGui import QCloseEvent
+
+    calls = []
+    monkeypatch.setattr(mw, "hide_for_close", lambda w: calls.append("hide"))
+    monkeypatch.setattr(win, "_cleanup_update_backups",
+                        lambda: calls.append("cleanup"))
+    monkeypatch.setattr(win.device_page, "shutdown",
+                        lambda: calls.append("device"))
+    monkeypatch.setattr(win.real_fault_page, "shutdown",
+                        lambda: calls.append("fault"))
+    win.worker = None
+    ev = QCloseEvent()
+    win.closeEvent(ev)
+    assert ev.isAccepted()
+    assert calls and calls[0] == "hide", f"没有先藏窗口: {calls}"
+    assert "cleanup" in calls and "device" in calls, calls
+
+
 def test_window_geometry_saved_after_resize(win, monkeypatch):
     """调整窗口大小后要自动记住, 不能只在正常关窗时保存(强杀会丢)."""
     import gui.window_state as ws
@@ -5218,7 +5273,7 @@ def test_runworker_finish_battery_adds_report_page(tmp_path, qapp):
 def test_reports_panel_lists_opens_and_deletes(qapp, tmp_path, monkeypatch):
     """★ 底部「测试报告」页签(用户 2026-11-04): 列出全部报告(最新在前),
     双击/按钮打开, 多选删除。"""
-    from PySide6.QtWidgets import QMessageBox
+    from gui.card_messagebox import QMessageBox
     from gui.report_panel import ReportsPanel
 
     rdir = tmp_path / "reports"

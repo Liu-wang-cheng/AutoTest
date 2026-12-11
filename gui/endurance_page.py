@@ -14,10 +14,10 @@ from PySide6.QtCore import (QEvent, QObject, QSettings, Qt, QThread,
 from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog,
                                QFrame, QGridLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPlainTextEdit, QPushButton, QSpinBox,
+                               QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox,
                                QTableWidget,
                                QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 
 from core.apos.status import status_label as _status_label
 from core.apos.test_runtime import pick_shared_io

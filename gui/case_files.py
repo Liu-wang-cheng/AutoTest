@@ -10,7 +10,8 @@ import re
 
 import yaml
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QDialog, QInputDialog
+from gui.card_messagebox import QMessageBox
 
 from core.logger import get_logger
 from gui.style import _safe_relpath

@@ -88,6 +88,29 @@ _LEFTOVER_LATE = ("_internal_old",                  # 旧载荷(回滚用, 跑�
                   "_update_target.txt")
 
 
+def _pending_update_package(root):
+    """有"已校验、待安装"的更新包时返回 True —— 清理必须留下 zip。
+
+    ★ 用户 2026-12-10: 更新失败后不能把下好的包删掉, 否则每次重试都要重下 400MB。
+      判断放在 updater 里(状态文件 + 包内 VERSION), 这里只做一次懒导入。
+    """
+    try:
+        from core import updater
+        if updater.local_ready_update(app_dir=root):
+            return True
+        # 包在、状态说版本更新, 但这次读不出包内 VERSION(杀软锁定/临时 IO):
+        # 按"待安装"保留, 不能把用户下好的包直接判死
+        from core.version import __version__, is_newer
+        st = updater.read_update_state(root)
+        ver = str(st.get("version") or "")
+        zip_path = os.path.join(root, updater.LOCAL_PKG)
+        return bool(os.path.isfile(zip_path) and ver
+                    and is_newer(ver, __version__)
+                    and not updater.read_zip_version(zip_path))
+    except Exception:
+        return False
+
+
 @idle.gated("清理更新残渣", empty=list)
 def cleanup_old_backup(app_dir=None):
     """新版本**跑稳之后**再删旧程序备份(.bak)与更新残渣; 返回清掉的条目。
@@ -103,7 +126,11 @@ def cleanup_old_backup(app_dir=None):
     if not root:
         return []
     cleaned = []
+    keep_pkg = _pending_update_package(root)
     for name in _LEFTOVER_LATE:
+        # 已校验、待安装: zip 留给用户重试; 解压暂存也留着 —— 可能正被重装线程使用
+        if keep_pkg and name in ("_update_download.zip", "_update_extracted"):
+            continue
         if _remove(os.path.join(root, name)):
             cleaned.append(name)
     for p in _glob.glob(os.path.join(root, _LEFTOVER_GLOB)):
@@ -162,8 +189,18 @@ def cleanup_update_leftovers(app_dir=None):
     root = _app_root(app_dir)
     if not root:
         return []
+    keep_pkg = _pending_update_package(root)
     cleaned = [name for name in _UPDATE_LEFTOVERS
-               if _remove(os.path.join(root, name))]
+               if not (keep_pkg and name == "_update_download.zip")
+               and _remove(os.path.join(root, name))]
+    if not keep_pkg:
+        # 没有待安装的包: 状态文件已无意义(上次更新已成功或包已损坏/丢失)
+        try:
+            from core import updater
+            if updater.clear_update_state(root):
+                cleaned.append(updater.UPDATE_STATE)
+        except Exception:
+            pass
     if cleaned:
         log.info(f"[初始化] 已清理上次更新的残留: {', '.join(cleaned)}")
     return cleaned

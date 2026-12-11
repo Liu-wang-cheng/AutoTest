@@ -384,7 +384,10 @@ def parse_verification(lines, event):
     import re
     beep = None
     file_beep = None          # fileName: 0923.mp3 —— 仅兜底, beep 优先
-    code = None
+    code = None               # 数字故障码(优先)
+    code_alt = None           # E_xxx / error_code 兜底
+    push_codes = []           # NP 日志 "Push alert: 840" —— ZY2L 的数字故障码
+    first_match_ts = None
     led = {}
     matched = []
     evidence = []
@@ -398,13 +401,22 @@ def parse_verification(lines, event):
         + r")(?![A-Za-z0-9_])")
     for _ts, line in lines:
         low = line.lower()
+        # ZY2L 的数字故障码在 NP 日志里: `Push alert: 840`; 这行不带事件名,
+        # 先收集 (收到时间, 数字), 循环结束后按"本事件首次出现之后"取第一条
+        m_push = re.search(r"push\s*alert\s*:\s*(\d+)", line, re.I)
+        if m_push:
+            push_codes.append((_ts, m_push.group(1), line))
         if ev_re.search(line):
+            if first_match_ts is None:
+                first_match_ts = _ts
             matched.append(line)
             # 只保留能说明"事件名/语音/灯显/故障码"的日志行; 过滤 id/JSON 回声
             if ("application_frame" in low
                     or "led_show_base" in low or "rgb_led" in low
                     or "musicplay" in low or "filename:" in low
-                    or "code=" in low or "keylog" in low):
+                    or "code=" in low or "keylog" in low
+                    or "last_error_msg" in low or "error_code" in low
+                    or "push alert" in low):
                 evidence.append(line)
             # 只解析**本事件**的灯显, 避免上一条事件/状态恢复的灯显串进来
             if any(k in line for k in ("led_show_base", "rgb_led",
@@ -421,9 +433,20 @@ def parse_verification(lines, event):
             m = re.search(r"fileName:\s*(\d+)\.mp3", line)
             if m and file_beep is None:
                 file_beep = m.group(1)
+            # 故障码: 先认数字 `code=926`; 有的项目/固件(ZY2L)不打数字,
+            # 只在 NP 日志里报 `last_error_msg = E_SUCTIONFAN_ERROR` —— 这就是
+            # AP 上位机显示的故障码, 必须兜底解析, 否则 ZY2L 永远是空(用户 2026-12-10)
             m = re.search(r"code=(\d+)", line)
             if m and code is None:
                 code = m.group(1)
+            if code_alt is None:
+                m = re.search(r"error_?code\s*[:=]\s*([A-Za-z0-9_]+)",
+                              line, re.I)
+                if not m:
+                    m = re.search(r"last_error_msg\s*=\s*([A-Za-z0-9_]+)",
+                                  line, re.I)
+                if m:
+                    code_alt = m.group(1)
         elif in_led_block:
             # 灯显 JSON 的续行没有事件名, 但它们就是该事件的灯显参数
             if re.search(r'"rgb_led__\w+"\s*:\s*"', line):
@@ -431,7 +454,20 @@ def parse_verification(lines, event):
                 _parse_led_line(line, led)
             else:
                 in_led_block = False
-    return {"beep": beep or file_beep, "led": led, "code": code,
+    # Push alert 按"本事件首次出现之后的第一条"取, 避免把窗口里前一条事件的
+    # 推送码算进来; 事件名一次都没匹配到时, 只有窗口内唯一一条才采用
+    push_code = None
+    if push_codes and first_match_ts is not None:
+        # ★ 只有事件名真的匹配到, 才能把窗口内的 Push alert 归给它; 否则一条
+        #   无关告警会被当成目标事件已触发(电池模拟等会假通过)。
+        for ts, num, line in push_codes:
+            if ts >= first_match_ts:
+                push_code, push_line = num, line
+                break
+        if push_code is not None:
+            evidence.append(push_line)
+    return {"beep": beep or file_beep, "led": led,
+            "code": code or push_code or code_alt,
             "matched": matched[-8:], "evidence": evidence[-12:]}
 
 
@@ -497,6 +533,9 @@ def highlight_log_line(line):
     mark(r"&quot;rgb_led__\w+&quot;\s*:\s*&quot;\w+&quot;",
          "#7c3aed")                                        # 灯显
     mark(r"code=\d+", "#dc2626")                           # 故障码
+    # ZY2L: 数字故障码在 NP 推送日志里; E_xxx 是同一故障的字符串码
+    mark(r"(?i)push\s*alert:\s*\d+", "#dc2626")
+    mark(r"last_error_msg\s*=\s*[A-Za-z0-9_]+", "#dc2626")
     return s
 
 

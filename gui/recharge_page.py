@@ -15,9 +15,10 @@ from PySide6.QtCore import (QPointF, QRectF, Qt, QThread, QTimer, QUrl,
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QPainter,
                            QPalette, QPen, QPolygonF)
 from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLabel,
-                               QMessageBox, QPlainTextEdit, QPushButton,
+                               QPlainTextEdit, QPushButton,
                                QSpinBox, QSplitter, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 
 from core.apos.status import CHARGING_STATUSES
 from core.driver import BASE_DIR, REPORT_SUBDIRS

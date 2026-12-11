@@ -714,6 +714,124 @@ def read_zip_version(zip_path):
     return ""
 
 
+#: 已下好的更新包文件名(固定名, 更新脚本也认它)
+LOCAL_PKG = "_update_download.zip"
+#: 已校验、待安装的更新包信息。zip 本身没法可靠地"记住来源", 用一个旁路状态文件
+#: 记录版本/sha256/大小 —— 重启后靠它判断"这份包还能不能直接用", 避免重新下载 400MB。
+UPDATE_STATE = "_update_state.json"
+
+
+def _data_root(app_dir=None):
+    if app_dir:
+        return os.path.abspath(app_dir)
+    from core.driver import DATA_DIR
+    return os.path.abspath(DATA_DIR)
+
+
+def update_state_path(app_dir=None):
+    return os.path.join(_data_root(app_dir), UPDATE_STATE)
+
+
+def write_update_state(version, sha256="", app_dir=None):
+    """把"已校验、待安装"的更新包信息落盘(原子写); 返路径, 失败返回 ""。
+
+    ★ 必须在**校验通过之后**写: 启动清理靠它决定 zip 要不要保留, 写早了会把
+      一个来路不明的包当成可重试的更新包供用户安装。
+    """
+    version = str(version or "").strip()
+    if not version:
+        return ""
+    root = _data_root(app_dir)
+    zip_path = os.path.join(root, LOCAL_PKG)
+    try:
+        size = os.path.getsize(zip_path)
+    except OSError:
+        size = 0
+    data = {"version": version, "sha256": str(sha256 or "").strip(),
+            "zip": LOCAL_PKG, "size": size,
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    path = os.path.join(root, UPDATE_STATE)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        return path
+    except OSError as e:
+        log.warning(f"[更新] 记录更新包状态失败(重试时要重新下载): {e}")
+        return ""
+
+
+def read_update_state(app_dir=None):
+    """读待安装更新包状态; 没有/损坏返回 {}。"""
+    try:
+        with open(update_state_path(app_dir), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def clear_update_state(app_dir=None):
+    try:
+        os.remove(update_state_path(app_dir))
+        return True
+    except OSError:
+        return False
+
+
+def local_ready_update(current=None, app_dir=None):
+    """本地有没有"已下好、校验过、比当前版本新"的更新包; 有则返回描述字典。
+
+    返回 {"version", "sha256", "zip_path", "size"}; 不可用返回 {}。
+    ★ 这里只做便宜检查(zip 存在 + 大小一致 + 包内 VERSION 对得上), 不重算 sha256
+      —— 每次启动/每 8 小时检查都读 400MB 太亏; 真正的 sha 在下载时已经验过。
+    """
+    st = read_update_state(app_dir)
+    ver = str(st.get("version") or "").strip()
+    if not ver or not is_newer(ver, current or __version__):
+        return {}
+    root = _data_root(app_dir)
+    # 只认固定文件名, 防止状态文件被改成指向目录外的路径
+    zip_path = os.path.join(root, os.path.basename(str(st.get("zip") or LOCAL_PKG)))
+    if not os.path.isfile(zip_path):
+        return {}
+    try:
+        size = os.path.getsize(zip_path)
+        if st.get("size") and int(st["size"]) != size:
+            return {}
+    except (OSError, TypeError, ValueError):
+        return {}
+    # 包内 VERSION 必须读得到且与状态一致: 读不出说明包损坏/被锁, 不能拿它去重装
+    got = read_zip_version(zip_path)
+    if got != ver:
+        return {}
+    return {"version": ver, "sha256": str(st.get("sha256") or ""),
+            "zip_path": zip_path, "size": size}
+
+
+def discard_local_update(app_dir=None):
+    """删除本地更新包、解压暂存、替换脚本与状态; 返回删掉的条目名。"""
+    import shutil
+    root = _data_root(app_dir)
+    removed = []
+    for name in (LOCAL_PKG, LOCAL_PKG + ".part", "_update_extracted",
+                 "_update.bat", TARGET_MARKER, UPDATE_STATE):
+        path = os.path.join(root, name)
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            elif os.path.exists(path):
+                os.remove(path)
+            else:
+                continue
+        except OSError:
+            continue
+        if not os.path.exists(path):
+            removed.append(name)
+    return removed
+
+
 def validate_update_zip(path, expected_version=""):
     """校验下载下来的**分发包 zip**; 通过返回 path, 不符抛 ValueError。
 
@@ -838,7 +956,8 @@ def write_target_marker(app_dir, exe_name):
     return path
 
 
-def generate_update_bat(app_dir, pid, exe_name=None, probe_seconds=60):
+def generate_update_bat(app_dir, pid, exe_name=None, probe_seconds=60,
+                        wait_seconds=30):
     """生成**目录替换**版自更新脚本, 返回 bat 路径(写在 app_dir 下)。
 
     目录模式(onedir)的更新: 程序文件是 `AutoTest.exe` + `_internal\\`, 用户数据
@@ -886,19 +1005,24 @@ echo   正在更新, 请勿关闭此窗口
 echo ============================================
 echo.
 
-REM 等待原进程退出(最多 30 秒)
+REM 等待原进程退出(最多 {wait_seconds} 秒)
+REM ★ 超时后**强制结束并继续更新**, 不能取消: 旧版本关窗崩溃/杀软扫描/Windows 弹出
+REM   "无响应"对话框时都可能长期不退出, 一旦取消, 用户就永远升不上去了
+REM   (2026-12-10 实测: 2.0.57 更新退出时堆损坏卡住, 替换脚本等满 30 秒取消)。
 set WAITED=0
 :wait_loop
 "%SYS%\\tasklist.exe" /FI "PID eq {pid}" 2>nul | "%SYS%\\find.exe" "{pid}" >nul
-if %errorlevel% equ 0 (
-    set /a WAITED+=1
-    if %WAITED% geq 30 (
-        echo [ERROR] 原进程未能退出, 更新取消
-        goto :cleanup
-    )
-    "%SYS%\\ping.exe" -n 2 127.0.0.1 >nul 2>&1
-    goto wait_loop
+if %errorlevel% neq 0 goto wait_done
+set /a WAITED+=1
+if %WAITED% geq {wait_seconds} (
+    echo [WARN] 原进程 {wait_seconds} 秒未退出, 强制结束后继续更新
+    "%SYS%\\taskkill.exe" /F /PID {pid} >nul 2>&1
+    "%SYS%\\ping.exe" -n 3 127.0.0.1 >nul 2>&1
+    goto wait_done
 )
+"%SYS%\\ping.exe" -n 2 127.0.0.1 >nul 2>&1
+goto wait_loop
+:wait_done
 echo [OK] 原进程已退出
 "%SYS%\\ping.exe" -n 3 127.0.0.1 >nul 2>&1
 echo.
@@ -910,19 +1034,19 @@ if not defined EXE_NAME if exist "AutoTest.exe" set "EXE_NAME=AutoTest.exe"
 if not defined EXE_NAME (
     echo [ERROR] 未找到当前程序文件, 更新取消
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 
 REM 新版本要已经解压好(程序自己解压并校验过)
 if not exist "_update_extracted\\_internal" (
     echo [ERROR] 没找到已解压的新版本, 请重新检查更新
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 if not exist "_update_extracted\\%EXE_NAME%" (
     echo [ERROR] 新版本里没有 %EXE_NAME%, 更新取消
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 
 REM 上次留下的旧载荷先清掉(只清我们自己写的这个名字)
@@ -934,7 +1058,7 @@ if exist "_internal" (
     if %errorlevel% neq 0 (
         echo [ERROR] 无法重命名 _internal 目录 -- 权限不足或被杀毒锁定? 更新取消
         pause
-        goto :cleanup
+        goto :fail_cleanup
     )
 )
 move "_update_extracted\\_internal" "_internal" >nul
@@ -942,7 +1066,7 @@ if %errorlevel% neq 0 (
     echo [ERROR] 新载荷就位失败, 正在回滚...
     if exist "_internal_old" ren "_internal_old" "_internal"
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 
 if exist "%EXE_NAME%.bak" del /f /q "%EXE_NAME%.bak" 2>nul
@@ -952,7 +1076,7 @@ if %errorlevel% neq 0 (
     if exist "_internal" rmdir /s /q "_internal" 2>nul
     if exist "_internal_old" ren "_internal_old" "_internal"
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 copy /y "_update_extracted\\%EXE_NAME%" "%EXE_NAME%" >nul
 if %errorlevel% neq 0 (
@@ -961,7 +1085,7 @@ if %errorlevel% neq 0 (
     if exist "_internal" rmdir /s /q "_internal" 2>nul
     if exist "_internal_old" ren "_internal_old" "_internal"
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 echo [OK] 程序文件已更新
 
@@ -991,7 +1115,7 @@ if not exist "%EXE_NAME%.bak" (
     echo [WARN] 新版本没有起来, 且找不到旧程序备份, 无法自动回滚
     echo       请重新下载完整安装包, 配置、用例、模板都不受影响
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 echo [ERROR] 新版本没有正常启动, 正在回滚到更新前的版本...
 if exist "_internal" rmdir /s /q "_internal" 2>nul
@@ -1001,12 +1125,12 @@ if not exist "%EXE_NAME%" (
     echo [ERROR] 回滚失败! 请手工把 "%EXE_NAME%.bak" 改名为 "%EXE_NAME%"
     echo       并把 _internal_old 改名为 _internal
     pause
-    goto :cleanup
+    goto :fail_cleanup
 )
 start "" "%EXE_NAME%"
-echo [OK] 已恢复到更新前的版本, 配置/用例/模板都没动, 稍后联网可以再试一次更新
+echo [OK] 已恢复到更新前的版本, 配置/用例/模板都没动, 下次可在程序里直接重试更新
 pause
-goto :cleanup
+goto :fail_cleanup
 
 :started
 echo [OK] 新版本已启动
@@ -1016,6 +1140,13 @@ REM 唯一的退路。删它们由新版本自己跑稳之后做(core.bootstrap.
 :cleanup
 if exist "_update_extracted" rmdir /s /q "_update_extracted"
 if exist "_update_download.zip" del /f /q "_update_download.zip"
+if exist "_update_target.txt" del /f /q "_update_target.txt"
+(goto) 2>nul & del /f /q "%~f0"
+
+:fail_cleanup
+REM ★ 失败/取消**不删下载好的更新包**: 用户下次打开程序可以直接重试, 不必再下 400MB
+REM   (用户 2026-12-10)。解压暂存可以删 —— 重试时会从 zip 重新解压。
+if exist "_update_extracted" rmdir /s /q "_update_extracted"
 if exist "_update_target.txt" del /f /q "_update_target.txt"
 (goto) 2>nul & del /f /q "%~f0"
 """

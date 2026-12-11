@@ -152,6 +152,7 @@ QPushButton {
     padding: 4px 12px; color: #333;
 }
 QPushButton:hover { border-color: #2563eb; color: #2563eb; }
+QPushButton:focus { outline: none; }
 QPushButton:pressed { background: #eef4ff; }
 /* ★ QSS 设置 background 后 disabled 的自动变灰会失效, 必须显式写禁用态 */
 QPushButton:disabled { background: #f1f5f9; color: #a8b3c2; border-color: #e4e8ee; }

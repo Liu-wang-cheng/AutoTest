@@ -11,9 +11,10 @@ from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QPainter,
 from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem,
                                QGraphicsPolygonItem, QGraphicsScene,
                                QGraphicsView, QHBoxLayout, QLabel,
-                               QMessageBox, QPlainTextEdit, QPushButton,
+                               QPlainTextEdit, QPushButton,
                                QSizePolicy, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
+from gui.card_messagebox import QMessageBox
 
 from core import driver
 from core.apos.map_data import (NO_MAP_MESSAGE, fetch_map_isolated,

@@ -190,6 +190,32 @@ def test_parse_fault_verification_beep_led_code():
     assert "code=926" in ev and "id:error_fan_stuck" not in ev
 
 
+def test_parse_fault_code_from_last_error_msg():
+    """★ ZY2L 不打数字 code, 只报 last_error_msg = E_xxx(用户 2026-12-10 实测)。"""
+    from core.apos.faults import parse_verification
+    lines = [
+        (1.0, "12-10 17:59:41.768/NP D/apos_adaptor.cpp:570 "
+              "RobotEventReport: error_fan_stuck, "
+              "last_error_msg = E_SUCTIONFAN_ERROR"),
+        # 同一毫秒发出的 NP 推送告警: 这才是 AP 上显示的数字故障码
+        (1.0, "12-10 17:59:41.768/NP I/sdio_adaptor.cpp:2228 Push alert: 840"),
+        (1.0, "12-10 17:59:41.772/NP D/sdio_adaptor.cpp:1829 push alert ack"),
+    ]
+    res = parse_verification(lines, "error_fan_stuck")
+    assert res["code"] == "840"
+    ev = "\n".join(res["evidence"])
+    assert "last_error_msg" in ev and "Push alert: 840" in ev
+
+    # 数字 code= 仍然最优先
+    lines.append((1.0, "apos_adapter.cpp:3481 msg=error_fan_stuck code=926"))
+    assert parse_verification(lines, "error_fan_stuck")["code"] == "926"
+
+    # ★ 事件名一次都没匹配到: 窗口里无关的 Push alert 不能当成该事件的故障码
+    lone = parse_verification(
+        [(1.0, "Push alert: 840")], "error_battery_high_temperture")
+    assert lone["code"] is None and not lone["matched"]
+
+
 def test_log_frames_join_chunks_keep_full_timestamp():
     """文本帧按字节切块, 跨帧的行要拼回完整时间戳(用户 2026-11-11)。"""
     s = McuStream()
@@ -236,6 +262,13 @@ def test_highlight_log_line_marks_parameters():
     assert "color:#d97706" in out and "beep:066" in out
     assert "color:#7c3aed" in out and "rgb_led__home" in out
     assert "color:#dc2626" in out and "code=926" in out
+    # ZY2L 的 Push alert / last_error_msg 也要标成故障码颜色
+    zy = highlight_log_line(
+        "12-10 17:59:41.768/NP I/sdio_adaptor.cpp:2228 Push alert: 840")
+    assert "color:#dc2626" in zy and "Push alert: 840" in zy
+    zy2 = highlight_log_line(
+        "RobotEventReport: error_fan_stuck, last_error_msg = E_SUCTIONFAN_ERROR")
+    assert "color:#dc2626" in zy2 and "E_SUCTIONFAN_ERROR" in zy2
     # 普通文本不标色, HTML 会转义
     plain = highlight_log_line("hello <b>world</b>")
     assert plain == "hello &lt;b&gt;world&lt;/b&gt;"

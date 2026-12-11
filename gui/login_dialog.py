@@ -35,6 +35,7 @@ QPushButton#primary {
     padding: 9px 16px; font-size: 13px; font-weight: 600;
 }
 QPushButton#primary:hover { background: #1d4fd7; }
+QPushButton:focus { outline: none; }
 QPushButton#primary:disabled { background: #a9c4f2; }
 QPushButton#link {
     background: transparent; border: none; color: #2563eb; padding: 4px 2px;
