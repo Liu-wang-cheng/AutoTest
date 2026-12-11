@@ -3975,10 +3975,15 @@ class DevicePage(QWidget):
         if ver != PRD_ROWS_VERSION:
             self._prd_rows = []
             self._fill_prd_table()
-            # 只写日志: 延迟加载可能晚于一次触发完成, 不能把"发送失败/已触发"
-            # 等实时状态覆盖掉(CI 上 test_batch_send_failure 因此偶发失败)
-            self._fault_log_line(
-                "解析结果版本较旧，请重新点「AI 解析」生成最新列表", "#b45309")
+            # 延迟加载可能晚于一次触发完成: 正在发送/已触发等实时状态不能被
+            # 覆盖(CI 上 test_batch_send_failure 因此偶发失败), 但空闲时仍提示
+            text = "解析结果版本较旧，请重新点「AI 解析」生成最新列表"
+            if not self.fault_status.text().strip().startswith(
+                    ("正在发送", "已触发", "发送失败")):
+                self.fault_status.setText(text)
+                self.fault_status.setStyleSheet(
+                    "color:#b45309;font-size:12px;")
+            self._fault_log_line(text, "#b45309")
             return
         raw = str(self.settings.value("apos/prd_parsed", "") or "")
         try:
